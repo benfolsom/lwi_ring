@@ -704,6 +704,8 @@ class Recycler:
         z0 = np.angle(np.sum(w * ph)) * circ / (2 * np.pi) if w.sum() > 0 else 0.0
         u = (z - z0 + 0.5 * circ) % circ - 0.5 * circ
         self.lsc.run_pass(e.name, (k - 1) % self.lsc.sets, u, w, self.fb[e.name], self.gamma, self.beta)
+        # electrons already in a column take the factor of the set now meeting the protons (and of the refreshed map)
+        self.fac[e.name] = self.fb[e.name] * self.lsc.c[e.name][k % self.lsc.sets]
 
     def expected_lag(self) -> float | None:
         """Steps a slice needs from the end of column k to the start of column k + d (the proton path between them, with beta_e = beta_p
@@ -799,7 +801,7 @@ class Recycler:
         self.fac[name][fresh_i] = 1.0
         if self.lsc is not None:
             self.fb[name][fresh_i] = 1.0
-            self.lsc.reset(name, fresh_i)
+            self.lsc.reset(name, self.cur_set(), fresh_i)
         self.stat["fresh"] += len(fresh_i)
         if not rec.any():
             return xy
@@ -845,7 +847,7 @@ class Recycler:
                 self.fac[name][ii] = 1.0
                 if self.lsc is not None:
                     self.fb[name][ii] = 1.0
-                    self.lsc.reset(name, ii)
+                    self.lsc.reset(name, self.cur_set(), ii)
                 continue
             o = off[pool]
             m = np.sum(w * o) / w.sum()
@@ -901,7 +903,7 @@ class Recycler:
                 cj = self.lsc.c[name][cs][ii]
                 if rep is not None:
                     cj = np.where(rep, 1.0, cj)
-                    self.lsc.reset(name, ii[rep])
+                    self.lsc.reset(name, cs, ii[rep])
                 self.fb[name][ii] = fac
                 fac = fac * cj
             self.fac[name][ii] = fac

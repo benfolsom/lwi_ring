@@ -55,11 +55,11 @@ class ReturnLine:
         self.hist[name] = [[] for _ in range(self.sets)]
         self.last[name] = {}
 
-    def reset(self, name: str, idx) -> None:
-        """Fresh electrons (new proton slice, replacement): on their proton in every set, no energy error, charge factor 1."""
-        self.s[name][:, idx] = 0.0
-        self.d[name][:, idx] = 0.0
-        self.c[name][:, idx] = 1.0
+    def reset(self, name: str, set_i: int, idx) -> None:
+        """Fresh electrons (new proton slice, replacement) of the set meeting the protons: on their proton, no energy error, factor 1."""
+        self.s[name][set_i, idx] = 0.0
+        self.d[name][set_i, idx] = 0.0
+        self.c[name][set_i, idx] = 1.0
 
     # ---- profile -------------------------------------------------------------------------------------
     def _grid(self, u: np.ndarray, q: np.ndarray, lo: float, n: int) -> np.ndarray:
@@ -86,6 +86,9 @@ class ReturnLine:
         act = pop > 0
         s[~act] = 0.0
         d[~act] = 0.0
+        if not act.any():                                # the bunch is gone
+            self.c[name][set_i] = 1.0
+            return
         q = np.where(act, pop * fb * cfg.recirc_ratio, 0.0)
         L = cfg.recirc_path_m
         slip = 1.0 / (gamma**3 * beta**2)
@@ -107,8 +110,8 @@ class ReturnLine:
         eps = self.rng.normal(0, cfg.recirc_gain_random) if cfg.recirc_gain_random else 0.0
         gff = (1.0 - rho) * (1.0 + eps)
         v_ff_peak = float(np.abs(np.interp(ua + s[act], gx, a0)).max() * L * MEC2_EV)
-        if cfg.recirc_vmax_v and v_ff_peak > cfg.recirc_vmax_v:
-            gff *= cfg.recirc_vmax_v / v_ff_peak
+        if cfg.recirc_vmax_v and abs(gff) * v_ff_peak > cfg.recirc_vmax_v:
+            gff *= cfg.recirc_vmax_v / (abs(gff) * v_ff_peak)
         ds_path = L / self.K
         sa, da = s[act], d[act]
         for _ in range(self.K):
@@ -120,8 +123,10 @@ class ReturnLine:
         v_fb = 0.0
         if cfg.recirc_qs > 0:
             hist = self.hist[name][set_i]
-            hist.append(sa.copy())
-            m = hist[-1 - cfg.recirc_delay].copy() if len(hist) > cfg.recirc_delay else np.zeros_like(sa)
+            full = np.zeros(len(u))
+            full[act] = sa
+            hist.append(full)                            # full length: a proton lost since then has no measurement (zero)
+            m = hist[-1 - cfg.recirc_delay][act] if len(hist) > cfg.recirc_delay else np.zeros_like(sa)
             del hist[:-(cfg.recirc_delay + 1)]
             if cfg.recirc_noise_m:
                 nz = self.rng.normal(0, cfg.recirc_noise_m, n + 2)
