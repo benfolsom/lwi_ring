@@ -53,7 +53,11 @@ RECYCLE_DEFAULTS = dict(recycle_gun_every=0, recycle_rotate_deg=0.0, recycle_cen
                         recycle_noise_m=0.0, recycle_seed=0, recycle_stored=False, recycle_keep_centroid=1.0, recycle_keep_shape=1.0,
                         recycle_shift_m=0.0, recycle_shift_rms_m=0.0, recycle_replace=0.0, recycle_wrap_seed=0,
                         recycle_moment_eta_c=0.0, recycle_moment_eta_s=0.0, recycle_moment_sigma_c_m=0.0, recycle_moment_sigma_s=0.0,
-                        recycle_bunch_swap=False)
+                        recycle_bunch_swap=False,
+                        recirc_long=False, recirc_path_m=480.0, recirc_sets=1, recirc_ratio=0.95, recirc_g=2.83, recirc_substeps=16,
+                        recirc_grid_m=0.5, recirc_kernel_m=2.0, recirc_gain_error=0.0, recirc_gain_random=0.0, recirc_qs=0.0,
+                        recirc_delay=0, recirc_vmax_v=0.0, recirc_noise_m=0.0, recirc_timing_m=0.0, recirc_set_offset_m=0.0,
+                        recirc_timing_rms_m=0.0, recirc_seed=0)
 
 
 @dataclass
@@ -424,6 +428,33 @@ class Config:
     recycle_moment_sigma_c_m: float = 0.0
     recycle_moment_sigma_s: float = 0.0
     recycle_bunch_swap: bool = False
+    # Return-line longitudinal map and induction correction of the stored electrons (recirc.py; needs recycle_stored; all inert unless
+    # recirc_long). Per turn the electron set that has crossed the columns takes recirc_path_m of proton-free path: free-space
+    # longitudinal space charge (geometry factor recirc_g, line density recirc_ratio x the proton line density, sub-steps, density
+    # grid recirc_grid_m smoothed by recirc_kernel_m), slip, a feed-forward induction waveform with systematic gain error
+    # recirc_gain_error (fraction of the force left uncorrected) and random per-pass error recirc_gain_random, and a restoring feedback
+    # of tune recirc_qs per pass (0 = none) on the measured slice displacement (noise recirc_noise_m, delay recirc_delay passes);
+    # recirc_vmax_v limits both cells (0 = none). recirc_sets interleaved electron sets (1 or 2) each meet the protons every
+    # recirc_sets turns; recirc_timing_m, recirc_set_offset_m (set 1 only) and recirc_timing_rms_m are rigid path-length errors per pass.
+    # The result is a charge factor per slice (displaced against undisplaced electron density) on the electron weight in the columns.
+    recirc_long: bool = False
+    recirc_path_m: float = 480.0
+    recirc_sets: int = 1
+    recirc_ratio: float = 0.95
+    recirc_g: float = 2.83
+    recirc_substeps: int = 16
+    recirc_grid_m: float = 0.5
+    recirc_kernel_m: float = 2.0
+    recirc_gain_error: float = 0.0
+    recirc_gain_random: float = 0.0
+    recirc_qs: float = 0.0
+    recirc_delay: int = 0
+    recirc_vmax_v: float = 0.0
+    recirc_noise_m: float = 0.0
+    recirc_timing_m: float = 0.0
+    recirc_set_offset_m: float = 0.0
+    recirc_timing_rms_m: float = 0.0
+    recirc_seed: int = 0
     # diag_bin_centroids adds the bin centroids (x, y per diag_bins bin, metres from the closed orbit) to the "coherent" record.
     diag_bin_centroids: bool = False
     # ---- Column ends (dynamic electrons on the straights of a periodic lattice; all inert at
@@ -662,6 +693,15 @@ class Config:
                     raise ValueError("recycle_bunch_swap needs at least two bunches (harmonic >= 2)")
                 if not self.recycle_stored and (self.recycle_bunch_swap or self.recycle_moment_eta_c or self.recycle_moment_eta_s):
                     raise ValueError("recycle_moment_* and recycle_bunch_swap need recycle_stored")
+                if self.recirc_long and not self.recycle_stored:
+                    raise ValueError("recirc_long needs recycle_stored")
+                if not (self.recirc_sets in (1, 2) and self.recirc_substeps >= 1 and self.recirc_delay >= 0 and 0 <= self.recirc_qs < 0.5
+                        and self.recirc_path_m > 0 and self.recirc_grid_m > 0 and self.recirc_kernel_m >= self.recirc_grid_m
+                        and self.recirc_g > 0 and self.recirc_ratio > 0 and self.recirc_vmax_v >= 0 and self.recirc_noise_m >= 0
+                        and self.recirc_gain_random >= 0 and self.recirc_timing_rms_m >= 0
+                        and all(math.isfinite(v) for v in (self.recirc_gain_error, self.recirc_timing_m, self.recirc_set_offset_m))):
+                    raise ValueError("recirc_*: sets 1 or 2, substeps >= 1, delay >= 0, 0 <= qs < 0.5, path/g/ratio > 0, "
+                                     "kernel >= grid > 0, vmax/noise/random/timing_rms >= 0, finite errors")
                 if self.recycle_stored and (self.lattice_periods * self.electron_resets()) % self.recycle_stride:
                     raise ValueError("recycle_stored needs lattice_periods x resets divisible by recycle_stride")
             elif any(getattr(self, k) != v for k, v in RECYCLE_DEFAULTS.items()):
