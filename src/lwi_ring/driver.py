@@ -57,7 +57,8 @@ RECYCLE_DEFAULTS = dict(recycle_gun_every=0, recycle_rotate_deg=0.0, recycle_cen
                         recirc_long=False, recirc_path_m=480.0, recirc_sets=1, recirc_ratio=0.95, recirc_g=2.83, recirc_substeps=16,
                         recirc_grid_m=0.5, recirc_kernel_m=2.0, recirc_gain_error=0.0, recirc_gain_random=0.0, recirc_qs=0.0,
                         recirc_delay=0, recirc_vmax_v=0.0, recirc_noise_m=0.0, recirc_timing_m=0.0, recirc_set_offset_m=0.0,
-                        recirc_timing_rms_m=0.0, recirc_seed=0)
+                        recirc_timing_rms_m=0.0, recirc_seed=0, recirc_follow_protons=True, recirc_fb_ref="own",
+                        recirc_damp=0.0)
 
 
 @dataclass
@@ -455,6 +456,12 @@ class Config:
     recirc_set_offset_m: float = 0.0
     recirc_timing_rms_m: float = 0.0
     recirc_seed: int = 0
+    # recirc_follow_protons True keeps each slice's displacement relative to its own proton (the original model, unphysical when the
+    # protons slip along the bunch); False keeps the electrons' own bunch-frame positions. recirc_fb_ref "own" | "line" (pickup
+    # quantile displacement against the proton line); recirc_damp removes that fraction of the energy error per pass. See recirc.py.
+    recirc_follow_protons: bool = True
+    recirc_fb_ref: str = "own"
+    recirc_damp: float = 0.0
     # diag_bin_centroids adds the bin centroids (x, y per diag_bins bin, metres from the closed orbit) to the "coherent" record.
     diag_bin_centroids: bool = False
     # ---- Column ends (dynamic electrons on the straights of a periodic lattice; all inert at
@@ -699,6 +706,7 @@ class Config:
                         and self.recirc_path_m > 0 and self.recirc_grid_m > 0 and self.recirc_kernel_m >= self.recirc_grid_m
                         and self.recirc_g > 0 and self.recirc_ratio > 0 and self.recirc_vmax_v >= 0 and self.recirc_noise_m >= 0
                         and self.recirc_gain_random >= 0 and self.recirc_timing_rms_m >= 0
+                        and self.recirc_fb_ref in ("own", "line") and 0 <= self.recirc_damp < 1
                         and all(math.isfinite(v) for v in (self.recirc_gain_error, self.recirc_timing_m, self.recirc_set_offset_m))):
                     raise ValueError("recirc_*: sets 1 or 2, substeps >= 1, delay >= 0, 0 <= qs < 0.5, path/g/ratio > 0, "
                                      "kernel >= grid > 0, vmax/noise/random/timing_rms >= 0, finite errors")

@@ -20,6 +20,15 @@ return-line map is applied to the electron set that has just crossed the columns
 The ring sees the result as a charge factor c_j = (smoothed density of the displaced electrons at proton slice j) / (the same density
 without displacement) multiplying the weight of slice j's electrons in the columns. With every slice on its proton c = 1 exactly, so an
 ideal correction reproduces the stored-stream stand-in bit for bit. The state of a slice is reset when its electrons are born fresh.
+Proton motion (recirc_follow_protons, default True = the original model): with True a slice's displacement s is kept relative to
+its own proton, so the electron is dragged along whenever that proton slips along the bunch (coasting protons with momentum spread
+move ~eta delta C per turn); that is unphysical, since the electrons do not follow individual protons, and it lets the per-slice state
+built up at one place in the bunch be carried to another. With False the electron keeps its own position in the bunch frame between
+passes (s -= the proton's movement since the set's previous pass), and the charge factor compares the local electron and proton line
+densities, as before. Feedback reference (recirc_fb_ref): "own" measures each slice's displacement from its own proton; "line"
+measures what a pickup can, the quantile displacement of the electron line against the proton line, x - F_p^-1(F_e(x)).
+recirc_damp: fraction of each slice's energy error removed per pass by the feedback (a resistive term; 0 = purely restoring, which
+lets noise accumulate). The defaults reproduce the original model bit for bit.
 Not modelled: the longitudinal space charge of the within-turn transports, the potential step at column entry and exit, the
 energy change of the ramp between passes, and the other bunch's tail.
 """
@@ -46,7 +55,12 @@ class ReturnLine:
         self.h = float(cfg.recirc_grid_m)
         self.rng = np.random.default_rng(cfg.seed * 1000003 + 86028121 + cfg.recirc_seed)
         self.s, self.d, self.c, self.hist, self.last = {}, {}, {}, {}, {}
+        self.uprev = {}
         self.passes = 0
+        self.follow = bool(getattr(cfg, "recirc_follow_protons", True))
+        self.fb_ref = str(getattr(cfg, "recirc_fb_ref", "own"))
+        self.damp = float(getattr(cfg, "recirc_damp", 0.0))
+        self.circ = float(getattr(cfg, "circumference_m", 0.0) or 0.0)
 
     def create(self, name: str, n: int) -> None:
         self.s[name] = np.zeros((self.sets, n))
@@ -54,12 +68,14 @@ class ReturnLine:
         self.c[name] = np.ones((self.sets, n))
         self.hist[name] = [[] for _ in range(self.sets)]
         self.last[name] = {}
+        self.uprev[name] = np.full((self.sets, n), np.nan)
 
     def reset(self, name: str, set_i: int, idx) -> None:
         """Fresh electrons (new proton slice, replacement) of the set meeting the protons: on their proton, no energy error, factor 1."""
         self.s[name][set_i, idx] = 0.0
         self.d[name][set_i, idx] = 0.0
         self.c[name][set_i, idx] = 1.0
+        self.uprev[name][set_i, idx] = np.nan             # born beside its proton now: no proton movement to undo
 
     # ---- profile -------------------------------------------------------------------------------------
     def _grid(self, u: np.ndarray, q: np.ndarray, lo: float, n: int) -> np.ndarray:
@@ -86,6 +102,14 @@ class ReturnLine:
         act = pop > 0
         s[~act] = 0.0
         d[~act] = 0.0
+        if not self.follow:                              # electrons keep their own bunch-frame position between passes
+            up = self.uprev[name][set_i]
+            du = u - up
+            if self.circ > 0:
+                du = (du + 0.5 * self.circ) % self.circ - 0.5 * self.circ
+            du = np.where(np.isfinite(du) & act, du, 0.0)
+            s -= du
+            up[:] = np.where(act, u, np.nan)
         if not act.any():                                # the bunch is gone
             self.c[name][set_i] = 1.0
             return
@@ -125,6 +149,8 @@ class ReturnLine:
             hist = self.hist[name][set_i]
             full = np.zeros(len(u))
             full[act] = sa
+            if self.fb_ref == "line":                    # pickup: quantile displacement of the electron line against the proton line
+                full[act] = self._quantile_shift(ua, sa, q[act], lo, n, gx)
             hist.append(full)                            # full length: a proton lost since then has no measurement (zero)
             m = hist[-1 - cfg.recirc_delay][act] if len(hist) > cfg.recirc_delay else np.zeros_like(sa)
             del hist[:-(cfg.recirc_delay + 1)]
@@ -134,6 +160,10 @@ class ReturnLine:
             kappa = 2 * (1 - np.cos(2 * np.pi * cfg.recirc_qs)) / A
             kick = -kappa * m
             if cfg.recirc_vmax_v:
+                kick = np.clip(kick, -cfg.recirc_vmax_v / MEC2_EV, cfg.recirc_vmax_v / MEC2_EV)
+            if self.damp:
+                kick = kick - self.damp * da
+            if cfg.recirc_vmax_v and self.damp:
                 kick = np.clip(kick, -cfg.recirc_vmax_v / MEC2_EV, cfg.recirc_vmax_v / MEC2_EV)
             da += kick
             v_fb = float(np.sqrt(np.average((kick * MEC2_EV) ** 2, weights=q[act])))
@@ -164,6 +194,17 @@ class ReturnLine:
             line_error_rms=float(np.sqrt(np.average((cc[act] - 1) ** 2, weights=wc))) if wc.sum() > 0 else 0.0,
             line_error_max=float(np.abs(cc[act] - 1)[core].max()) if core.any() else 0.0,
             ff_peak_v=v_ff_peak, ff_gain=float(gff), fb_rms_v=v_fb, timing_m=float(tau))
+
+    def _quantile_shift(self, ua, sa, q, lo, n, gx):
+        """Displacement of each electron from the proton-line position with the same cumulative charge: x - F_p^-1(F_e(x))."""
+        x = ua + sa
+        fp = np.cumsum(self._grid(ua, q, lo, n))
+        fe = np.cumsum(self._grid(x, q, lo, n))
+        fp, fe = fp / fp[-1], fe / fe[-1]
+        g = gx[:len(fp)]
+        fex = np.interp(x, g, fe)
+        keep = np.r_[True, np.diff(fp) > 0]             # strictly increasing for the inverse
+        return x - np.interp(fex, fp[keep], g[keep])
 
     def describe(self) -> dict:
         return dict(passes=self.passes, bunches=dict(self.last))
