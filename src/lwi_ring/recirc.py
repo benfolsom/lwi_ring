@@ -28,7 +28,11 @@ passes (s -= the proton's movement since the set's previous pass), and the charg
 densities, as before. Feedback reference (recirc_fb_ref): "own" measures each slice's displacement from its own proton; "line"
 measures what a pickup can, the quantile displacement of the electron line against the proton line, x - F_p^-1(F_e(x)).
 recirc_damp: fraction of each slice's energy error removed per pass by the feedback (a resistive term; 0 = purely restoring, which
-lets noise accumulate). The defaults reproduce the original model bit for bit.
+lets noise accumulate). recirc_periodic: the return line is a closed loop as long as the ring, so the line density, its field, the
+charge factors and the pickup are computed on a periodic grid of the circumference (both bunches of the ring share it); the pickup's
+quantile displacement is measured from the point of lowest proton density. Without it the grid is open and cut at +-circumference/2,
+which puts an artificial edge in the line density wherever charge reaches the cut (the bunches' tails once they lengthen without RF).
+The defaults reproduce the original model bit for bit.
 Not modelled: the longitudinal space charge of the within-turn transports, the potential step at column entry and exit, the
 energy change of the ramp between passes, and the other bunch's tail.
 """
@@ -41,9 +45,11 @@ R_E = 2.8179403262e-15                                      # classical electron
 MEC2_EV = ME * C**2 / E
 
 
-def _smooth(h: np.ndarray, sigma_bins: float) -> np.ndarray:
+def _smooth(h: np.ndarray, sigma_bins: float, periodic: bool = False) -> np.ndarray:
     n = int(np.ceil(4 * sigma_bins))
     k = np.exp(-0.5 * (np.arange(-n, n + 1) / sigma_bins) ** 2)
+    if periodic:
+        return np.convolve(np.r_[h[-n:], h, h[:n]], k / k.sum(), mode="valid")
     return np.convolve(h, k / k.sum(), mode="same")
 
 
@@ -61,6 +67,10 @@ class ReturnLine:
         self.fb_ref = str(getattr(cfg, "recirc_fb_ref", "own"))
         self.damp = float(getattr(cfg, "recirc_damp", 0.0))
         self.circ = float(getattr(cfg, "circumference_m", 0.0) or 0.0)
+        self.periodic = bool(getattr(cfg, "recirc_periodic", False)) and self.circ > 0
+        if self.periodic:
+            self.nper = max(1, int(round(self.circ / self.h)))
+            self.h = self.circ / self.nper                   # a whole number of cells around the loop
 
     def create(self, name: str, n: int) -> None:
         self.s[name] = np.zeros((self.sets, n))
@@ -83,17 +93,22 @@ class ReturnLine:
         x = (u - lo) / self.h
         i = np.floor(x).astype(int)
         f = x - i
+        if self.periodic:
+            i %= n
+            return (np.bincount(i, weights=q * (1 - f), minlength=n)[:n]
+                    + np.bincount((i + 1) % n, weights=q * f, minlength=n)[:n])
         h0 = np.bincount(i, weights=q * (1 - f), minlength=n + 2)[:n + 2]
         h1 = np.bincount(i + 1, weights=q * f, minlength=n + 2)[:n + 2]
         return h0 + h1
 
     def _density(self, u, q, lo, n):
-        return _smooth(self._grid(u, q, lo, n), self.cfg.recirc_kernel_m / self.h)
+        return _smooth(self._grid(u, q, lo, n), self.cfg.recirc_kernel_m / self.h, self.periodic)
 
     def _accel(self, u, q, lo, n, gamma):
         """Free-space dgamma per metre of path at the grid points and the grid (lambda per metre)."""
         lam = self._density(u, q, lo, n) / self.h
-        return -R_E * self.cfg.recirc_g * np.gradient(lam, self.h) / gamma**2, lam
+        grad = (np.roll(lam, -1) - np.roll(lam, 1)) / (2 * self.h) if self.periodic else np.gradient(lam, self.h)
+        return -R_E * self.cfg.recirc_g * grad / gamma**2, lam
 
     # ---- one pass ------------------------------------------------------------------------------------
     def run_pass(self, name: str, set_i: int, u: np.ndarray, pop: np.ndarray, fb: np.ndarray, gamma: float, beta: float) -> None:
@@ -123,17 +138,29 @@ class ReturnLine:
             tau += self.rng.normal(0, cfg.recirc_timing_rms_m)
         s[act] += tau
         ua = u[act]
-        # fixed grid wide enough for every displacement reached in the pass
-        pad = 6 * cfg.recirc_kernel_m + 0.5 * self.h
-        lo = float(ua.min() - pad - 4 * abs(s[act]).max() - abs(tau) - 50.0)
-        hi = float(ua.max() + pad + 4 * abs(s[act]).max() + abs(tau) + 50.0)
-        n = int(np.ceil((hi - lo) / self.h))
-        gx = lo + self.h * np.arange(n + 2)
+        if self.periodic:                                # the closed loop: one period of the circumference
+            Cc = self.circ
+            lo, n = -0.5 * Cc, self.nper
+            gx = lo + self.h * np.arange(n)
+            ua = (ua - lo) % Cc + lo
+
+            def ip(x, f):
+                return np.interp((x - lo) % Cc + lo, gx, f, period=Cc)
+        else:
+            # fixed grid wide enough for every displacement reached in the pass
+            pad = 6 * cfg.recirc_kernel_m + 0.5 * self.h
+            lo = float(ua.min() - pad - 4 * abs(s[act]).max() - abs(tau) - 50.0)
+            hi = float(ua.max() + pad + 4 * abs(s[act]).max() + abs(tau) + 50.0)
+            n = int(np.ceil((hi - lo) / self.h))
+            gx = lo + self.h * np.arange(n + 2)
+
+            def ip(x, f):
+                return np.interp(x, gx, f)
         a0, lam0 = self._accel(ua, q[act], lo, n, gamma)
         rho = cfg.recirc_gain_error
         eps = self.rng.normal(0, cfg.recirc_gain_random) if cfg.recirc_gain_random else 0.0
         gff = (1.0 - rho) * (1.0 + eps)
-        v_ff_peak = float(np.abs(np.interp(ua + s[act], gx, a0)).max() * L * MEC2_EV)
+        v_ff_peak = float(np.abs(ip(ua + s[act], a0)).max() * L * MEC2_EV)
         if cfg.recirc_vmax_v and abs(gff) * v_ff_peak > cfg.recirc_vmax_v:
             gff *= cfg.recirc_vmax_v / (abs(gff) * v_ff_peak)
         ds_path = L / self.K
@@ -141,7 +168,7 @@ class ReturnLine:
         for _ in range(self.K):
             pos = ua + sa
             a_now, _ = self._accel(pos, q[act], lo, n, gamma)
-            da += (np.interp(pos, gx, a_now) - gff * np.interp(pos, gx, a0)) * ds_path
+            da += (ip(pos, a_now) - gff * ip(pos, a0)) * ds_path
             sa += slip * da * ds_path
         # feedback on the measured displacement (delayed, noisy)
         v_fb = 0.0
@@ -150,13 +177,14 @@ class ReturnLine:
             full = np.zeros(len(u))
             full[act] = sa
             if self.fb_ref == "line":                    # pickup: quantile displacement of the electron line against the proton line
-                full[act] = self._quantile_shift(ua, sa, q[act], lo, n, gx)
+                full[act] = (self._quantile_shift_periodic(ua, sa, q[act], lo, n, gx) if self.periodic
+                             else self._quantile_shift(ua, sa, q[act], lo, n, gx))
             hist.append(full)                            # full length: a proton lost since then has no measurement (zero)
             m = hist[-1 - cfg.recirc_delay][act] if len(hist) > cfg.recirc_delay else np.zeros_like(sa)
             del hist[:-(cfg.recirc_delay + 1)]
             if cfg.recirc_noise_m:
-                nz = self.rng.normal(0, cfg.recirc_noise_m, n + 2)
-                m += np.interp(ua + sa, gx, _smooth(nz, cfg.recirc_kernel_m / self.h) * np.sqrt(2 * np.sqrt(np.pi) * cfg.recirc_kernel_m / self.h))
+                nz = self.rng.normal(0, cfg.recirc_noise_m, len(gx))
+                m += ip(ua + sa, _smooth(nz, cfg.recirc_kernel_m / self.h, self.periodic) * np.sqrt(2 * np.sqrt(np.pi) * cfg.recirc_kernel_m / self.h))
             kappa = 2 * (1 - np.cos(2 * np.pi * cfg.recirc_qs)) / A
             kick = -kappa * m
             if cfg.recirc_vmax_v:
@@ -167,12 +195,14 @@ class ReturnLine:
                 kick = np.clip(kick, -cfg.recirc_vmax_v / MEC2_EV, cfg.recirc_vmax_v / MEC2_EV)
             da += kick
             v_fb = float(np.sqrt(np.average((kick * MEC2_EV) ** 2, weights=q[act])))
+        if self.periodic:                                # a displacement is defined modulo the loop
+            sa = (sa + 0.5 * self.circ) % self.circ - 0.5 * self.circ
         s[act], d[act] = sa, da
         # charge factor of each slice: displaced against undisplaced density, same kernel
         g0 = self._density(ua, q[act], lo, n)
         gd = self._density(ua + sa, q[act], lo, n)
         eg = 1e-4 * g0.max()
-        ratio = (np.interp(ua, gx, gd) + eg) / (np.interp(ua, gx, g0) + eg) if np.any(sa) else np.ones(len(ua))
+        ratio = (ip(ua, gd) + eg) / (ip(ua, g0) + eg) if np.any(sa) else np.ones(len(ua))
         cc = np.ones(len(u))
         cc[act] = np.clip(ratio, 0.0, 3.0)
         self.c[name][set_i] = cc
@@ -205,6 +235,22 @@ class ReturnLine:
         fex = np.interp(x, g, fe)
         keep = np.r_[True, np.diff(fp) > 0]             # strictly increasing for the inverse
         return x - np.interp(fex, fp[keep], g[keep])
+
+    def _quantile_shift_periodic(self, ua, sa, q, lo, n, gx):
+        """Quantile displacement on the closed loop, with both cumulative charges started at the lowest proton density."""
+        Cc = self.circ
+        gp = self._grid(ua, q, lo, n)
+        cut = gx[int(np.argmin(_smooth(gp, self.cfg.recirc_kernel_m / self.h, True)))]
+        yp = (ua - cut) % Cc                             # positions measured from the cut, in [0, C)
+        ye = (ua + sa - cut) % Cc
+        fp = np.cumsum(self._grid(yp + lo, q, lo, n))
+        fe = np.cumsum(self._grid(ye + lo, q, lo, n))
+        fp, fe = fp / fp[-1], fe / fe[-1]
+        g = gx - lo                                      # node positions from the cut (as in the open-grid version)
+        fex = np.interp(ye, g, fe)
+        keep = np.r_[True, np.diff(fp) > 0]
+        dq = ye - np.interp(fex, fp[keep], g[keep])
+        return (dq + 0.5 * Cc) % Cc - 0.5 * Cc
 
     def describe(self) -> dict:
         return dict(passes=self.passes, bunches=dict(self.last))

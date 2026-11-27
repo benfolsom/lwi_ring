@@ -58,7 +58,7 @@ RECYCLE_DEFAULTS = dict(recycle_gun_every=0, recycle_rotate_deg=0.0, recycle_cen
                         recirc_grid_m=0.5, recirc_kernel_m=2.0, recirc_gain_error=0.0, recirc_gain_random=0.0, recirc_qs=0.0,
                         recirc_delay=0, recirc_vmax_v=0.0, recirc_noise_m=0.0, recirc_timing_m=0.0, recirc_set_offset_m=0.0,
                         recirc_timing_rms_m=0.0, recirc_seed=0, recirc_follow_protons=True, recirc_fb_ref="own",
-                        recirc_damp=0.0)
+                        recirc_damp=0.0, recirc_periodic=False)
 
 
 @dataclass
@@ -462,6 +462,7 @@ class Config:
     recirc_follow_protons: bool = True
     recirc_fb_ref: str = "own"
     recirc_damp: float = 0.0
+    recirc_periodic: bool = False             # closed-loop (periodic) return line; see recirc.py
     # diag_bin_centroids adds the bin centroids (x, y per diag_bins bin, metres from the closed orbit) to the "coherent" record.
     diag_bin_centroids: bool = False
     # ---- Column ends (dynamic electrons on the straights of a periodic lattice; all inert at
