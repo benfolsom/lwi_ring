@@ -84,6 +84,23 @@ nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024.json ramp_
 The log's seconds per step give the run time (the job has 532 480 steps). `turns.json` carries a `ramp` entry per turn (energy, tunes,
 compensation, electron energy) and `electrons.recycle.transport_lag_steps` (constant if the recycling timing holds).
 
+### Energy-ramp job with a programmed RF voltage
+
+In the first ramp run the minimum-phase programme kept the voltage at its 1 MV base until the synchronous phase reached 35 degrees,
+so the bucket shrank around the beam and about half of it was lost from the bucket within 20 turns; the momentum spread then grew to
+10% and the transverse emittance followed. `examples/ramp_leading_1x_q838_s1024_rftable.json` is the same job with only the RF
+changed: `rf_programme` "table" with a voltage table (41 rows, `rf_voltage_table`) that raises the bucket area to 1.6 times its
+injection value over the first 40 turns and then holds it. The voltage peaks at about 6.9 MV and the synchronous phase stays at or
+below 35 degrees. In a one-dimensional check with the package's own RF model, which reproduces the first run's loss from the bucket,
+no particle leaves the bucket after turn 20. The injected beam is the same as before. Run it under a new name:
+
+```bash
+nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable.json ramp_leading_1x_rftable --shape --stop-growth=0.5 > ramp_leading_1x_rftable.log 2>&1 &
+```
+
+It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step). In `turns.json`, the `longitudinal` entry's
+`outside_separatrix_fraction` should stay near zero, and `ramp.rf_voltage_v` follows the table.
+
 ## 4. Files to send back (from `$LWI_RING_OUT/<NAME>/`)
 
 | File | Send |

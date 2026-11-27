@@ -1,0 +1,423 @@
+{
+ "energy_mev": 400.0,
+ "circumference_m": 480.0,
+ "population": 1552310135480894.5,
+ "eta": null,
+ "harmonic": 2,
+ "duty": 0.3,
+ "sigma_m": 0.03,
+ "tune": 8.38,
+ "tune_x": 8.38,
+ "tune_y": 8.38,
+ "particles_per_bunch": 65536,
+ "grid": [
+  96,
+  96,
+  128
+ ],
+ "half_xy_m": 0.3,
+ "outside_fraction_limit": 0.0001,
+ "tune_shift_budget": 0.1,
+ "images": 8,
+ "shape_order": 2,
+ "steps_per_turn": 1024,
+ "turns": 520,
+ "slices": 5,
+ "tune_samples_per_turn": 64,
+ "seed": 710,
+ "opposing": "absent",
+ "collective": true,
+ "backend": "cupy",
+ "wall_limit_s": null,
+ "aperture_m": 0.25,
+ "hminus_refresh_turns": null,
+ "hminus_sigma_ratio": 1.0,
+ "hminus_tune": null,
+ "hminus_profile": "gaussian",
+ "hollow_inner_ratio": 1.5,
+ "hollow_outer_ratio": 3.0,
+ "hollow_momentum": "circular",
+ "lens_count": null,
+ "lens_length_m": 0.1,
+ "lens_fraction": 1.0,
+ "lens_profile": "gaussian",
+ "lens_sigma_ratio": 1.0,
+ "error_superperiods": 6,
+ "error_count": null,
+ "error_dk_rms": 0.001,
+ "error_dipole_rms_rad": 7e-05,
+ "error_seed": 105,
+ "straight_length_m": 17.5,
+ "arc_length_m": 2.5,
+ "straight_focus_ratio": 0.0,
+ "solenoid_bz_t": 0.3489961637143074,
+ "solenoid_polarity": "alternating",
+ "lens_region": "ring",
+ "proton_a_xx": 0.0,
+ "proton_a_xy": 0.0,
+ "proton_a_yy": 0.0,
+ "hminus_a_xx": 0.0,
+ "hminus_a_xy": 0.0,
+ "hminus_a_yy": 0.0,
+ "proton_delta_rms": 0.0,
+ "hminus_delta_rms": 0.0,
+ "proton_xi_x": -8.38,
+ "proton_xi_y": -8.38,
+ "hminus_xi_x": 0.0,
+ "hminus_xi_y": 0.0,
+ "gamma_t": 12.4,
+ "rf_voltage_v": 1000000.0,
+ "rf_harmonic": null,
+ "rf_phase_s_deg": 0.0,
+ "rf_h2_ratio": 2,
+ "rf_h2_voltage_v": 0.0,
+ "rf_h2_phase_deg": 0.0,
+ "rf_dE_turn_ev": null,
+ "rf_fill": 0.9,
+ "rf_rms_psi_rad": 1.1,
+ "rf_mismatch_dp": 1.0,
+ "rf_mismatch_psi": 1.0,
+ "rf_offset_psi_rad": 0.0,
+ "lattice_periods": 24,
+ "solenoid_retune": true,
+ "solenoid_edge_rotation": false,
+ "solenoid_edge_in_drift": true,
+ "column_sections": "straights",
+ "column_local_fraction": 1.3221990257480873,
+ "column_follow_orbit": true,
+ "column_sigma_follow": true,
+ "column_profile": "gaussian",
+ "column_electrons": "dynamic",
+ "column_b_t": 0.2,
+ "injection_profile": "truncated_gaussian",
+ "injection_painted_p": -0.5,
+ "injection_cut": 3.0,
+ "injection_edge_m": 0.12,
+ "injection_paint_turns": 1,
+ "injection_paint_amax_sigma": 0.0,
+ "injection_paint_sigma_ratio": 0.2,
+ "injection_paint_phase_deg": 0.0,
+ "start_on_closed_orbit": true,
+ "ramp_final_energy_mev": 1500.0,
+ "ramp_time_s": 0.00095,
+ "ramp_shape": "sine",
+ "rf_programme": "table",
+ "rf_phase_max_deg": 35.0,
+ "rf_voltage_table": [
+  [
+   0.0,
+   1.0
+  ],
+  [
+   2.9177023295674636e-05,
+   2.408580504002596
+  ],
+  [
+   5.8268125848284354e-05,
+   3.6997528047106067
+  ],
+  [
+   8.718962266520738e-05,
+   4.9679251006631535
+  ],
+  [
+   0.00011586857778784389,
+   5.532185378073642
+  ],
+  [
+   0.000144246216812483,
+   5.941117313546675
+  ],
+  [
+   0.00017227944652058636,
+   6.2620616562397045
+  ],
+  [
+   0.00019994064540721426,
+   6.507467792038962
+  ],
+  [
+   0.00022721616685892804,
+   6.688347684825357
+  ],
+  [
+   0.0002541040885867877,
+   6.81426703998887
+  ],
+  [
+   0.00028061168794922656,
+   6.8933440093537515
+  ],
+  [
+   0.00030675299419789635,
+   6.932328179050074
+  ],
+  [
+   0.0003325466275983937,
+   6.936684264599576
+  ],
+  [
+   0.0003580140182523456,
+   6.910781122802777
+  ],
+  [
+   0.0003831780167366128,
+   6.858051899293804
+  ],
+  [
+   0.0004080618619893128,
+   6.78118050077753
+  ],
+  [
+   0.00043268845069966355,
+   6.682276502574909
+  ],
+  [
+   0.0004570798476554342,
+   6.562968344645785
+  ],
+  [
+   0.0004812569807271517,
+   6.424562225427797
+  ],
+  [
+   0.0005052394724172906,
+   6.2680802032490295
+  ],
+  [
+   0.0005290455691707042,
+   6.094393656045231
+  ],
+  [
+   0.0005508784737812487,
+   5.919421322618725
+  ],
+  [
+   0.0005743916003434435,
+   5.714609169605675
+  ],
+  [
+   0.0005977739391301607,
+   5.494503803186042
+  ],
+  [
+   0.0006210386616342116,
+   5.259659520685497
+  ],
+  [
+   0.0006441978476055096,
+   5.010615566744294
+  ],
+  [
+   0.0006672625829966918,
+   4.747885340219829
+  ],
+  [
+   0.0006902430571141648,
+   4.471976891765753
+  ],
+  [
+   0.0007131486565831098,
+   4.18337468484004
+  ],
+  [
+   0.0007359880547442426,
+   3.8825283142413474
+  ],
+  [
+   0.0007587692958026911,
+   3.569811953101651
+  ],
+  [
+   0.0007814998735297992,
+   3.2454963057651645
+  ],
+  [
+   0.0008041868046404049,
+   2.909665097601247
+  ],
+  [
+   0.0008268366971779967,
+   2.5620791300851833
+  ],
+  [
+   0.0008494558143723716,
+   2.2019590707210632
+  ],
+  [
+   0.0008720501345138014,
+   1.827473347265515
+  ],
+  [
+   0.000894625407432073,
+   1.4345698103226627
+  ],
+  [
+   0.0009171872081907785,
+   1.01323929419526
+  ],
+  [
+   0.0009397409886158236,
+   1.0
+  ],
+  [
+   0.0009622920120416229,
+   1.0
+  ],
+  [
+   0.0009848429290350228,
+   1.0
+  ]
+ ],
+ "ramp_comp_programme": "taper",
+ "ramp_comp_table": null,
+ "ramp_comp_n_unc0": 77615506774044.73,
+ "ramp_comp_n_design": 1552310135480894.5,
+ "ramp_comp_scaling": "adiabatic",
+ "ramp_comp_f_max": 0.95,
+ "ramp_comp_ring_average": true,
+ "ramp_column_sigma": "adiabatic",
+ "ramp_electron_beta_error": 0.0,
+ "ramp_solenoid_follow": 0.0,
+ "ramp_quad_scale": 1.0,
+ "ramp_regrid_tol": 0.01,
+ "damper_kappa": null,
+ "damper_pickup_arc": 0,
+ "damper_arc": 1,
+ "damper_delay_turns": 0,
+ "damper_slots": 64,
+ "damper_noise_m": 0.0,
+ "damper_planes": "xy",
+ "diag_bins": 96,
+ "error_trim_dk": null,
+ "column_centroid_drift": false,
+ "column_drift_bore_m": 0.15,
+ "column_drift_omega_scale": 1.0,
+ "column_drift_resets": 1,
+ "column_drift_bins_per_step": 2,
+ "column_drift_smooth_m": 2.0,
+ "column_sigma_flux": false,
+ "column_drift_omega_overlap": false,
+ "column_recentre_stations": 1,
+ "column_recentre_eta": 1.0,
+ "column_recentre_noise_m": 0.0,
+ "column_recentre_offset_m": 0.0,
+ "column_recentre_mode": "monitor",
+ "column_recentre_target": "orbit",
+ "column_recentre_side_kick": 1.0,
+ "column_recentre_seed": 0,
+ "column_recentre_delay_steps": 0,
+ "dyn_birth_sigma": "fixed",
+ "dyn_resets": 1,
+ "dyn_b_scale": 1.0,
+ "dyn_gc_scheme": "euler",
+ "dyn_aperture_kill": true,
+ "column_recentre_m2": 0.0,
+ "column_recentre_m2_target": "birth",
+ "column_recentre_m2_kick": 1.0,
+ "column_recentre_dipole": 1.0,
+ "rem_station_pos": [
+  0.5
+ ],
+ "rem_delay_steps": 0,
+ "rem_m2_noise": 0.0,
+ "rem_birth_ratio": 1.0,
+ "rem_birth_track": false,
+ "dyn_profile": "gaussian",
+ "dyn_painted_p": -0.5,
+ "dyn_hollow_ratio": 0.5,
+ "dyn_size_ratio": 1.0,
+ "dyn_ellipticity": 0.0,
+ "dyn_ellipse_angle_deg": 0.0,
+ "dyn_match_profile": false,
+ "recycle_stride": 2,
+ "recycle_gun_every": 6,
+ "recycle_rotate_deg": 0.0,
+ "recycle_centroid_phase_deg": 0.0,
+ "recycle_centroid_eta": 0.9,
+ "recycle_strain_eta": 0.0,
+ "recycle_current_loss": 0.0,
+ "recycle_scrape_sigma": 0.0,
+ "recycle_window_m": 4.0,
+ "recycle_noise_m": 0.0001,
+ "recycle_seed": 0,
+ "diag_bin_centroids": true,
+ "wfb_enable": true,
+ "wfb_segment_m": 2.0,
+ "wfb_sectors": 16,
+ "wfb_bore_m": 0.15,
+ "wfb_pickup_offset": 1,
+ "wfb_bin_m": 0.25,
+ "wfb_gain1": 2.0,
+ "wfb_gain2": 1.0,
+ "wfb_phase1_deg": 0.0,
+ "wfb_phase2_deg": 0.0,
+ "wfb_kappa1": 1.0,
+ "wfb_kappa2": 1.0,
+ "wfb_delay_ns": 0.0,
+ "wfb_bw_mhz": 0.0,
+ "wfb_smooth_m": -1.0,
+ "wfb_baseline_turns": 20.0,
+ "wfb_start_turn": 0,
+ "wfb_noise1_m": 0.0,
+ "wfb_noise2": 0.0,
+ "wfb_vmax_v": 0.0,
+ "wfb_sweep": true,
+ "wfb_proton_kick": true,
+ "wfb_electron_drive": true,
+ "wfb_seed": 0,
+ "dyn_electron_bore_m": 0.15,
+ "cend_gap_in_m": 1.43,
+ "cend_gap_out_m": 1.43,
+ "cend_reset_gap_m": 1.56,
+ "cend_taper_m": 0.27,
+ "cend_taper_offset_m": 0.03,
+ "cend_arms": "Z",
+ "cend_kick_rms_rad": 3e-05,
+ "cend_seed": 1,
+ "cend_k1l": [
+  -0.0002727928713730348,
+  -0.0002724363231508524
+ ],
+ "cend_k1sl": [
+  -0.0022666877409280102,
+  0.0022677944206182486
+ ],
+ "cend_skew_polarity": true,
+ "coll_elements": [
+  {
+   "name": "primary",
+   "s_m": 18.75,
+   "kind": "primary",
+   "radius_m": 0.196,
+   "material": "tungsten",
+   "thickness_m": 0.00017
+  },
+  {
+   "name": "secondary_0",
+   "s_m": 22.75,
+   "kind": "secondary",
+   "radius_m": 0.162
+  },
+  {
+   "name": "secondary_1",
+   "s_m": 38.75,
+   "kind": "secondary",
+   "radius_m": 0.206
+  },
+  {
+   "name": "secondary_2",
+   "s_m": 58.75,
+   "kind": "secondary",
+   "radius_m": 0.206
+  }
+ ],
+ "coll_arc_aperture_m": 0.25,
+ "coll_physics_energy_mev": 400.0,
+ "coll_centre": "orbit",
+ "coll_loss_bin_m": 1.0,
+ "coll_seed": 0,
+ "precision": "float32",
+ "ramp_coll_physics": "follow",
+ "ramp_wfb_gains": "follow"
+}
