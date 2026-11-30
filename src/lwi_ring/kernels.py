@@ -99,3 +99,183 @@ def grid_coordinates(position, cx, cy, cz, half, sx, sy, circ, half_circ, lab_dz
         if bx < 0 or by < 0 or bx + order >= nx or by + order >= ny:
             ok = False
     return co, ok
+
+
+@njit(inline="always")
+def _search_right(a, x):
+    """np.searchsorted(a, x, side="right") for one key: the number of entries <= x (NaN: len(a), as NumPy)."""
+    lo, hi = 0, a.size
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if a[mid] <= x:
+            lo = mid + 1
+        elif x != x and a[mid] == a[mid]:          # NaN key sorts after every number
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+@njit(cache=True)
+def search_right(a, keys):
+    """np.searchsorted(a, keys, side="right") (a sorted, no NaN in a)."""
+    out = np.empty(keys.size, np.int64)
+    for i in range(keys.size):
+        out[i] = _search_right(a, keys[i])
+    return out
+
+
+@njit(cache=True)
+def interp_columns(x, xp, fp, cols):
+    """np.column_stack([np.interp(x, xp, fp[k]) for k in cols]) (xp increasing, distinct): NumPy's rules and its fused
+    multiply-add slope * (x - xp[j]) + fp[j] as compiled on Apple arm64."""
+    n, m, nc = x.size, xp.size, cols.size
+    out = np.empty((n, nc))
+    for i in range(n):
+        xv = x[i]
+        if xv != xv:
+            for c in range(nc):
+                out[i, c] = xv
+            continue
+        if xv > xp[m - 1]:
+            j = m
+        elif xv < xp[0]:
+            j = -1
+        else:
+            j = _search_right(xp, xv) - 1
+        for c in range(nc):
+            f = fp[cols[c]]
+            if j == -1:
+                out[i, c] = f[0]
+            elif j == m:
+                out[i, c] = f[m - 1]
+            elif j == m - 1 or xp[j] == xv:
+                out[i, c] = f[j]
+            else:
+                slope = (f[j + 1] - f[j]) / (xp[j + 1] - xp[j])
+                r = _fma(slope, xv - xp[j], f[j])
+                if r != r:
+                    r = _fma(slope, xv - xp[j + 1], f[j + 1])
+                    if r != r and f[j] == f[j + 1]:
+                        r = f[j]
+                out[i, c] = r
+    return out
+
+
+def searchsorted_right(a: np.ndarray, keys) -> np.ndarray:
+    """np.searchsorted(a, keys, side="right") for float64 a and 1-D float64 keys by the kernel (exact), otherwise by NumPy."""
+    a, k = np.asarray(a), np.asarray(keys)
+    if a.ndim != 1 or k.ndim != 1 or k.dtype != np.float64 or a.dtype != np.float64:
+        return np.searchsorted(a, k, side="right")
+    return search_right(np.ascontiguousarray(a), np.ascontiguousarray(k))
+
+
+@njit(cache=True)
+def wfb_slices(position, w, zref, circ, binw, nb, valid, lmax):
+    """The pickup of WallFeedback.apply for one beam, fused. With live = flatnonzero(w != 0):
+    zz = z[live] % circ, b = slice_of(zz, zref), xy = x + 1j y (NumPy's complex arithmetic), and for the particles in valid slices
+    the bincount of w and the sums of w xy^l per slice (as wfb_pickup). Returns live, zz, b, xy, q (nb,), re, im (lmax, nb)."""
+    n = w.size
+    cnt = 0
+    for i in range(n):
+        if w[i] != 0:
+            cnt += 1
+    live = np.empty(cnt, np.int64)
+    zz = np.empty(cnt)
+    b = np.empty(cnt, np.int64)
+    xy = np.empty(cnt, np.complex128)
+    q = np.zeros(nb)
+    re = np.zeros((lmax, nb))
+    im = np.zeros((lmax, nb))
+    k = 0
+    for i in range(n):
+        if w[i] == 0:
+            continue
+        z = position[i, 2] % circ
+        s = int(((z - zref) % circ) / binw)
+        if s < 0:
+            s = 0
+        elif s > nb - 1:
+            s = nb - 1
+        tr, ti = cmul(0.0, 1.0, position[i, 1], 0.0)          # 1j * y
+        xr, xi = position[i, 0] + tr, 0.0 + ti                # x + (1j * y)
+        live[k], zz[k], b[k] = i, z, s
+        xy[k] = complex(xr, xi)
+        k += 1
+        if valid[s]:
+            wq = w[i]
+            q[s] += wq
+            pr, pi = 1.0, 0.0
+            for l in range(lmax):
+                pr, pi = cmul(pr, pi, xr, xi)
+                re[l, s] += wq * pr
+                im[l, s] += wq * pi
+    return live, zz, b, xy, q, re, im
+
+
+@njit(cache=True)
+def cross_beta_z(e, bz, c):
+    """np.cross([0, 0, bz], e) / c for e (n, 3), with NumPy's operations (cp0 = 0 e2 - bz e1, cp1 = bz e0 - 0 e2, cp2 = 0 e1 - 0 e0)."""
+    n = e.shape[0]
+    out = np.empty((n, 3))
+    for i in range(n):
+        e0, e1, e2 = e[i, 0], e[i, 1], e[i, 2]
+        out[i, 0] = (0.0 * e2 - bz * e1) / c
+        out[i, 1] = (bz * e0 - 0.0 * e2) / c
+        out[i, 2] = (0.0 * e1 - 0.0 * e0) / c
+    return out
+
+
+@njit(cache=True)
+def outside_box(position, cx, cy, half):
+    """np.any(abs(position[:, :2] - (cx, cy)) > half, axis=1)."""
+    n = position.shape[0]
+    out = np.empty(n, np.bool_)
+    for i in range(n):
+        out[i] = abs(position[i, 0] - cx) > half or abs(position[i, 1] - cy) > half
+    return out
+
+
+@njit(cache=True)
+def element_crossings(z0, dz, moving, lost, s_m, circ):
+    """Collimation: frac = ((s_m - z0) % circ) / where(moving, dz, 1); the indices with moving & ~lost & 0 < frac <= 1, and frac there."""
+    n = z0.size
+    idx = np.empty(n, np.int64)
+    fr = np.empty(n)
+    k = 0
+    for i in range(n):
+        if not moving[i] or lost[i]:
+            continue
+        f = ((s_m - z0[i]) % circ) / dz[i]
+        if f > 0 and f <= 1:
+            idx[k] = i
+            fr[k] = f
+            k += 1
+    return idx[:k].copy(), fr[:k].copy()
+
+
+@njit(cache=True)
+def gamma_of(u):
+    """np.sqrt(1 + np.sum(u**2, axis=1)) for u (n, 3)."""
+    n = u.shape[0]
+    g = np.empty(n)
+    for i in range(n):
+        g[i] = np.sqrt(1 + ((u[i, 0] * u[i, 0] + u[i, 1] * u[i, 1]) + u[i, 2] * u[i, 2]))
+    return g
+
+
+@njit(cache=True)
+def cross3(a, b):
+    """np.cross(a, b) for (n, 3) arrays, with NumPy's operations (cp0 = a1 b2 - a2 b1, ...)."""
+    n = a.shape[0]
+    out = np.empty((n, 3))
+    for i in range(n):
+        out[i, 0] = a[i, 1] * b[i, 2] - a[i, 2] * b[i, 1]
+        out[i, 1] = a[i, 2] * b[i, 0] - a[i, 0] * b[i, 2]
+        out[i, 2] = a[i, 0] * b[i, 1] - a[i, 1] * b[i, 0]
+    return out
+
+
+def gamma(s) -> np.ndarray:
+    """np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1)), bit for bit."""
+    return gamma_of(np.ascontiguousarray(s.momentum_mc, dtype=np.float64))

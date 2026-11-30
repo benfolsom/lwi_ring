@@ -33,6 +33,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .kernels import element_crossings
+
 MP_MEV = 938.27208816
 ME_MEV = 0.51099895
 K_BETHE = 0.307075                       # MeV cm^2 / mol
@@ -160,14 +162,16 @@ class Collimation:
         dz = s.position_m[:, 2] - z0
         moving = alive & (dz > 0)
         turn = (step - (1.0 if phase == "midpoint" else 0.5)) / self.cfg.steps_per_turn
+        z0c, dzc = np.ascontiguousarray(z0, dtype=np.float64), np.ascontiguousarray(dz, dtype=np.float64)
         for e in self.elements:
-            frac = ((e["s_m"] - z0) % self.C) / np.where(moving, dz, 1.)
-            idx = np.flatnonzero(moving & ~lost & (frac > 0) & (frac <= 1))
+            # frac = ((s - z0) % C) / where(moving, dz, 1); idx: moving & ~lost & 0 < frac <= 1 (fi = frac[idx])
+            idx, fi = element_crossings(z0c, dzc, moving, lost, float(e["s_m"]), float(self.C))
             if not len(idx):
                 continue
-            f = frac[idx, None]
+            f = fi[:, None]
             xy = before[idx, :2] + f * (s.position_m[idx, :2] - before[idx, :2]) - self.centre(np.full(len(idx), e["s_m"]))
-            hit = idx[np.hypot(xy[:, 0], xy[:, 1]) >= e["radius_m"]]
+            hmask = np.hypot(xy[:, 0], xy[:, 1]) >= e["radius_m"]
+            hit, fhit = idx[hmask], fi[hmask]
             if not len(hit):
                 continue
             if e["kind"] == "secondary":
@@ -177,7 +181,7 @@ class Collimation:
             nuclear = self.rng.random(len(hit)) < ph["p_nuclear"]
             self.primary_passes[e["name"]]["nuclear"] += int(nuclear.sum())
             self._lose(s, hit[nuclear], e["name"], e["s_m"], turn, lost)
-            sc = hit[~nuclear]
+            sc, fsc = hit[~nuclear], fhit[~nuclear]
             self.primary_passes[e["name"]]["scattered"] += len(sc)
             if len(sc):
                 theta = self.rng.standard_normal((len(sc), 2)) * ph["theta0_rad"]
@@ -187,7 +191,7 @@ class Collimation:
                 u = u * (1 + dpp)[:, None]
                 u[:, :2] += theta * (uz * (1 + dpp))[:, None]
                 s.momentum_mc[sc] = u
-                rest = (1 - frac[sc]) * dz[sc]
+                rest = (1 - fsc) * dz[sc]
                 s.position_m[sc, :2] += theta * rest[:, None]
                 if hasattr(s, "delta"):
                     s.delta[sc] = s.delta[sc] + dpp

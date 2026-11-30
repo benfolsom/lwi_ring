@@ -35,7 +35,7 @@ OUT = Path(os.environ.get("LWI_RING_OUT", str(Path.cwd() / "results_local/ring_p
 # Keep that cache inside the permitted machine-local output tree as well.
 os.environ.setdefault("NUMBA_CACHE_DIR", str(OUT / "numba_cache"))
 
-from .kernels import grid_coordinates, velocity
+from .kernels import cross_beta_z, gamma as lorentz_gamma, grid_coordinates, outside_box, searchsorted_right, velocity
 from .longitudinal import Bucket, Longitudinal, matched_sample, synchrotron_tune
 from . import injection
 from core.pic.backend import PICBackend, select_backend
@@ -1178,7 +1178,7 @@ class Racetrack:
             ov = self.overlaps(z, v, dt)
             return (ov * self.sign).sum(axis=1) if signed else ov.sum(axis=1)
         # the only straight a step can overlap is the last one starting at or below its upper end
-        r = np.searchsorted(self._st_lo, hi, side="right") - 1
+        r = searchsorted_right(self._st_lo, hi) - 1
         ok = r >= 0
         r = np.where(ok, r, 0)
         c = np.clip(np.minimum(hi, self._st_hi[r]) - np.maximum(lo, self._st_lo[r]), 0, None)
@@ -1352,7 +1352,7 @@ class Racetrack:
         z0 = s.position_m[:, 2].copy()
         z1 = z0 + h * v[:, 2]
         n = len(z0)
-        gamma = np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1))
+        gamma = lorentz_gamma(s)
         zeta = s.position_m[:, 0] + 1j * s.position_m[:, 1]
         w = v[:, 0] + 1j * v[:, 1]
         field0 = self.field_sign(z0)
@@ -1362,7 +1362,7 @@ class Racetrack:
         kick_sign = np.zeros(n)
         if n and np.max(np.abs(z1 - z0)) < self._edge_gap:
             # at most one edge per step: the first edge above z0, if it is not above z1
-            idx = np.minimum(np.searchsorted(self._edges, z0, side="right"), len(self._edges) - 1)
+            idx = np.minimum(searchsorted_right(self._edges, z0), len(self._edges) - 1)
             where = self._edges[idx]
             crossing = (where > z0) & (where <= z1)
             where_all[crossing] = where[crossing]
@@ -1779,7 +1779,8 @@ class RingFields:
     def boundary(self, groups: list[dict]) -> dict:
         result = {}
         for g in groups:
-            outside = np.any(abs(g["positions"][:, :2]-g["center"][:2]) > self.half_xy_m, axis=1)
+            outside = outside_box(np.ascontiguousarray(g["positions"], dtype=np.float64), float(g["center"][0]), float(g["center"][1]),
+                                  float(self.half_xy_m))
             fraction = float(np.mean(outside))
             result[g["role"]] = dict(outside_count=int(outside.sum()), particle_count=len(outside),
                 outside_fraction=fraction, population_fraction=float(g["weights"][outside].sum()/g["weights"].sum()),
@@ -1825,7 +1826,7 @@ class RingFields:
                 # Core probes join the beam gather, retaining four gather calls.
                 positions = np.concatenate((observer["positions"], probes[j]))
                 ee = self.gather(self.coordinates(positions, center), field)
-                bb = np.cross(beta_vec, ee) / C
+                bb = cross_beta_z(ee, float(beta_vec[2]), C)          # np.cross(beta_vec, ee) / C, bit for bit
                 first = 0
                 for i in observer["indices"]:
                     last = first + len(beams[i].position_m)
@@ -2079,7 +2080,7 @@ class ElectronLens:
 
     def _eregion_of(self, zz: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         a, b = self._ereg
-        r = np.searchsorted(a, zz, side="right") - 1
+        r = searchsorted_right(a, zz) - 1
         ok = r >= 0
         r = np.where(ok, r, 0)
         return ok, a[r], b[r]
@@ -2229,7 +2230,7 @@ class ColumnEnds:
             v = velocity(s)[:, 2]
             lo, hi = z - v * dt / 2, z + v * dt / 2
             hw = hi % length
-            j = np.searchsorted(self.location, hw, side="right") - 1
+            j = searchsorted_right(self.location, hw) - 1
             rel = np.where(j >= 0, self.location[j % len(self.location)], self.location[-1] - length)
             where = hi - (hw - rel)
             crossed = where > lo
@@ -2779,7 +2780,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         landau_step = [ramp.landau_terms(terms) for terms in landau] if ramp else landau
         sols = [track.solenoid(s,dt) if track and info["role"] != "electron" else None for s, info in zip(beams, meta)]
         # gamma and the Landau terms of the pre-push state, shared by the push and the impulse ledger below (s is unchanged between)
-        gammas = [None if info["role"] == "electron" else np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1)) for s, info in zip(beams, meta)]
+        gammas = [None if info["role"] == "electron" else lorentz_gamma(s) for s, info in zip(beams, meta)]
         extras = [None if info["role"] == "electron" or terms is None else landau_extra(s, np.asarray(om), terms)
                   for s, info, om, terms in zip(beams, meta, omegas, landau_step)]
         updated = [dyn.push(s,e,b,dt) if info["role"] == "electron" else

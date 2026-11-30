@@ -49,7 +49,7 @@ import math
 
 import numpy as np
 
-from .kernels import powers, wfb_pickup
+from .kernels import powers, wfb_slices
 
 from core.pic.kernels import C
 
@@ -250,15 +250,13 @@ class WallFeedback:
                 w = np.where(s.alive, -s.population * QE, 0.)
             else:
                 continue
-            live = np.flatnonzero(w != 0)
-            zz = s.position_m[live, 2] % self.Cr
-            b = self.slice_of(zz, zref)
-            xy = s.position_m[live, 0] + 1j * s.position_m[live, 1]
+            # live = flatnonzero(w != 0), zz = z[live] % Cr, b = slice_of(zz, zref), xy = x + 1j y; then, for the particles in valid
+            # slices, the bincount of w and the sums of w xy^l per slice (as bincount(b, (w xy^l).real/.imag)), in one pass
+            live, zz, b, xy, qb, re, im = wfb_slices(np.ascontiguousarray(s.position_m, dtype=np.float64),
+                                                     np.ascontiguousarray(np.broadcast_to(w, (len(s.position_m),)), dtype=np.float64),
+                                                     float(zref), float(self.Cr), float(self.bin), int(self.nb), valid, int(self.lmax))
             parts.append((s, info, live, zz, b, xy))
-            m = valid[b]
-            bb, qq, zl = b[m], w[live][m], xy[m]
-            q0 += np.bincount(bb, qq, self.nb)
-            re, im = wfb_pickup(bb, qq, zl, self.nb, self.lmax)        # sums of q z^l per bin, as bincount(bb, (qq zl^l).real/.imag)
+            q0 += qb
             for l in range(self.lmax):
                 M[:, l] += re[l] + 1j * im[l]
         if self.lam_pk is None:

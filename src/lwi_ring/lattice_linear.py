@@ -18,6 +18,7 @@ import math
 
 import numpy as np
 from scipy.linalg import expm
+from .kernels import interp_columns
 
 E_CHARGE = 1.602176634e-19
 
@@ -147,7 +148,9 @@ class ClosedOrbit:
     def columns(self, z: np.ndarray, cols: tuple) -> np.ndarray:
         """(n, len(cols)) closed-orbit components `cols` (0..3 = x, x', y, y') at positions z."""
         zz = np.asarray(z) % self.length
-        return np.column_stack([np.interp(zz, self.ext_z, self.ext[k]) for k in cols])
+        if zz.ndim != 1 or zz.dtype != np.float64:
+            return np.column_stack([np.interp(zz, self.ext_z, self.ext[k]) for k in cols])
+        return interp_columns(np.ascontiguousarray(zz), self.ext_z, self.ext, np.asarray(cols, dtype=np.int64))   # np.interp, bit for bit
 
     def at(self, z: np.ndarray) -> np.ndarray:
         """(n, 4) closed orbit (x, x', y, y') at positions z."""

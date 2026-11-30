@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .kernels import velocity
+from .kernels import cross3, searchsorted_right, velocity
 
 from core.pic.grid import Species
 from core.pic.kernels import C
@@ -428,13 +428,13 @@ class DynamicColumns:
         if self.pos is None:
             seg = np.where(e.alive, np.clip(np.floor((z % self.cell) / self.seg), 0, self.K).astype(int), -1)
         else:
-            seg = np.where(e.alive, np.searchsorted(self.pos, z % self.cell, side="right"), -1)
+            seg = np.where(e.alive, searchsorted_right(self.pos, z % self.cell), -1)
         prev = self.segment[e.name]
         hit = np.flatnonzero(e.alive & ~born & (prev >= 0) & (seg > prev))
         self.segment[e.name] = seg
         if self.delay:
             # pickups J step paths upstream: fit the electrons crossing them now, keep the correction with each electron
-            pseg = np.where(e.alive, np.searchsorted(self.pick, z % self.cell, side="right"), -1)
+            pseg = np.where(e.alive, searchsorted_right(self.pick, z % self.cell), -1)
             pprev = self.psegment[e.name]
             phit = np.flatnonzero(e.alive & ~born & (pprev >= 0) & (pseg > pprev))
             self.psegment[e.name] = pseg
@@ -584,7 +584,7 @@ class DynamicColumns:
         Returns the new momentum array (transverse momentum stays zero, as for a guiding centre).
         """
         v = velocity(e)
-        force_over_q = electric + np.cross(v, magnetic)
+        force_over_q = electric + cross3(np.ascontiguousarray(v, dtype=np.float64), np.ascontiguousarray(magnetic, dtype=np.float64))
         bz = self.bz_at(e.position_m[:, 2])
         if self.cfg.dyn_b_scale != 1.0:
             bz = bz * self.cfg.dyn_b_scale
