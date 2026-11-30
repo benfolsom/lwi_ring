@@ -1135,8 +1135,59 @@ class Racetrack:
         self.match_dq2 = None
         self.beta_now, self.b_scale, self.extra_k2 = None, 1.0, 0.0     # ramp state (None = design)
         self.edge_in_drift = bool(cfg.solenoid_edge_in_drift and cfg.solenoid_bz_t)
+        self._lookup_tables()
         if dq2 is not None:
             self.set_match(dq2)
+
+    def _lookup_tables(self) -> None:
+        """Straight and edge positions for the indexed lookups, formed with the same floating-point operations as the loops.
+
+        overlaps/field_sign/edge_drift loop over every straight and the three periodic images; when a step is shorter than the
+        shortest straight, arc and edge gap, it touches at most one straight and crosses at most one edge, so the lookups below
+        find that one by index and give the loops' results bit for bit (other steps fall back to the loops).
+        """
+        length = self.cfg.circumference_m
+        shifts = (-length, 0., length)
+        self._ov_lo = np.array([[start + shift for shift in shifts] for start in self.starts])                # (P, 3)
+        self._ov_hi = np.array([[start + shift + self.ls for shift in shifts] for start in self.starts])
+        self._fs_hi = np.array([start + self.ls for start in self.starts])
+        edges, signs = [], []
+        for j, start in enumerate(self.starts):
+            for edge, direction in ((start, 1.), (start + self.ls, -1.)):
+                for shift in shifts:
+                    edges.append(edge + shift)
+                    signs.append(direction * self.sign[j])
+        order = np.argsort(edges, kind="stable")
+        self._edges, self._edge_sign = np.asarray(edges)[order], np.asarray(signs)[order]
+        gaps = np.diff(self._edges)
+        self._edge_gap = float(gaps.min()) if len(gaps) else 0.
+        self._short = min(self.ls, self.la, self._edge_gap)
+
+    def _cells(self, x: np.ndarray) -> np.ndarray:
+        """Cell index k (unbounded) of lab positions x; the callers also test k - 1 and k + 1."""
+        return np.floor(x / self.cell).astype(np.int64)
+
+    def path_fraction(self, z: np.ndarray, v: np.ndarray, dt: float, signed: bool = False) -> np.ndarray:
+        """overlaps(z, v, dt).sum(axis=1), or (overlaps * sign).sum(axis=1) if signed, bit for bit."""
+        lo, hi = z - v * dt / 2, z + v * dt / 2
+        if not len(z) or not np.max(np.abs(hi - lo)) < self._short:
+            ov = self.overlaps(z, v, dt)
+            return (ov * self.sign).sum(axis=1) if signed else ov.sum(axis=1)
+        k0 = self._cells(np.minimum(lo, hi))
+        total = np.zeros(len(z))
+        weight = np.zeros(len(z)) if signed else None
+        for dk in (-1, 0, 1):
+            k = k0 + dk
+            j, si = k % self.periods, k // self.periods + 1
+            ok = (si >= 0) & (si <= 2)
+            j, si = np.where(ok, j, 0), np.where(ok, si, 1)
+            c = np.clip(np.minimum(hi, self._ov_hi[j, si]) - np.maximum(lo, self._ov_lo[j, si]), 0, None)
+            c = np.where(ok, c, 0.)
+            total += c
+            if signed:
+                weight = np.where(c > 0, self.sign[j], weight)
+        total = total / (v * dt)
+        return total * weight if signed else total
 
     def set_ramp(self, beta: float, b_scale: float, extra_k2: float) -> None:
         """Ramp state: reference beta, solenoid field scale, extra straight k^2 (ramped quadrupole make-up)."""
@@ -1228,7 +1279,7 @@ class Racetrack:
 
     def omega(self, s: Species, dt: float) -> np.ndarray:
         """Per-particle omega_beta (n, 2) from the path-weighted k^2."""
-        phi = self.overlaps(s.position_m[:, 2], s.velocity_m_s[:, 2], dt).sum(axis=1)[:, None]
+        phi = self.path_fraction(s.position_m[:, 2], s.velocity_m_s[:, 2], dt)[:, None]
         if self.beta_now is not None:
             bc2 = (self.beta_now * C)**2
             omega_arc2, omega_straight2 = bc2 * self.k_arc**2, bc2 * (self.k_straight**2 + self.extra_k2)
@@ -1276,8 +1327,12 @@ class Racetrack:
         """Signed unit solenoid field (0 outside, +-1 in the straights by polarity) at lab positions z."""
         zz = z % self.cfg.circumference_m
         out = np.zeros(len(z))
-        for j, start in enumerate(self.starts):
-            out[(zz >= start) & (zz < start + self.ls)] = self.sign[j]
+        k0 = self._cells(zz)
+        for dk in (-1, 0, 1):
+            j = k0 + dk
+            ok = (j >= 0) & (j < self.periods)
+            j = np.where(ok, j, 0)
+            out = np.where(ok & (zz >= self.starts[j]) & (zz < self._fs_hi[j]), self.sign[j], out)
         return out
 
     def edge_drift(self, s: Species, h: float, lon=None) -> None:
@@ -1307,15 +1362,23 @@ class Racetrack:
         crossing = np.zeros(n, bool)
         where_all = np.zeros(n)
         kick_sign = np.zeros(n)
-        for j, start in enumerate(self.starts):
-            for edge, direction in ((start, 1.), (start + self.ls, -1.)):
-                for shift in (-length, 0., length):
-                    where = edge + shift
-                    hit = (where > z0) & (where <= z1) & ~crossing
-                    if hit.any():
-                        crossing |= hit
-                        where_all[hit] = where
-                        kick_sign[hit] = direction * self.sign[j]
+        if n and np.max(np.abs(z1 - z0)) < self._edge_gap:
+            # at most one edge per step: the first edge above z0, if it is not above z1
+            idx = np.minimum(np.searchsorted(self._edges, z0, side="right"), len(self._edges) - 1)
+            where = self._edges[idx]
+            crossing = (where > z0) & (where <= z1)
+            where_all[crossing] = where[crossing]
+            kick_sign[crossing] = self._edge_sign[idx[crossing]]
+        else:
+            for j, start in enumerate(self.starts):
+                for edge, direction in ((start, 1.), (start + self.ls, -1.)):
+                    for shift in (-length, 0., length):
+                        where = edge + shift
+                        hit = (where > z0) & (where <= z1) & ~crossing
+                        if hit.any():
+                            crossing |= hit
+                            where_all[hit] = where
+                            kick_sign[hit] = direction * self.sign[j]
         t_first[crossing] = (where_all[crossing] - z0[crossing]) / (z1[crossing] - z0[crossing]) * h
 
         def helix(zeta, w, field, t, gam):
@@ -1331,8 +1394,7 @@ class Racetrack:
             u_xy = w[i] * gamma[i] / C - 1j * kick_sign[i] * b * coupling * zeta[i]       # rotated momentum + edge kick
             gamma[i] = np.sqrt(1 + np.abs(u_xy)**2 + s.momentum_mc[i, 2]**2)
             w[i] = u_xy * C / gamma[i]
-            field1 = self.field_sign(z1)
-            zeta[i], w[i] = helix(zeta[i], w[i], field1[i], (h - t_first)[i], gamma[i])
+            zeta[i], w[i] = helix(zeta[i], w[i], self.field_sign(z1[i]), (h - t_first)[i], gamma[i])
         s.position_m[:, 0], s.position_m[:, 1] = zeta.real, zeta.imag
         s.position_m[:, 2] = z1
         # momentum from the final velocity (gamma is conserved by the rotation; kicked particles carry their new gamma)
@@ -1839,13 +1901,15 @@ class LatticeErrors:
             j = np.floor(hi / self.spacing - 0.5).astype(int)
             crossed = self.location[j % self.count] + (j // self.count) * length > lo
             where = self.location[j % self.count] + (j // self.count) * length
-            k = j % self.count
-            slope = u[:, :2] / u[:, 2:3]
             q_ref = float(np.mean(self.cfg.plane_tunes(info["role"])))
+            # the kick of the crossing particles (the rest get 0., as np.where(crossed, angle, 0.) gave)
+            c = np.flatnonzero(crossed)
+            k = j[c] % self.count
+            slope = u[c, :2] / u[c, 2:3]
             gain = self.dk[k] * (q_ref * 2 * math.pi / length)**2 * self.spacing
-            at_x = s.position_m[:, :2] + slope * (where - z)[:, None]
-            angle = self.theta[k] + gain[:, None] * at_x * np.array([-1., 1.])
-            angle = np.where(crossed[:, None], angle, 0.)
+            at_x = s.position_m[c, :2] + slope * (where[c] - z[c])[:, None]
+            angle = np.zeros((len(z), 2))
+            angle[c] = self.theta[k] + gain[:, None] * at_x * np.array([-1., 1.])
             result.append((angle * u[:, 2:3], angle * (z - where)[:, None]))
         return result
 
@@ -1926,6 +1990,7 @@ class ElectronLens:
             self.start, self.lengths = column_geometry(cfg)
             if cfg.cend_active():
                 self.eregions = electron_regions(cfg)
+                self._index_eregions()
             total = float(self.lengths.sum())
             self.scale = -cfg.column_local_fraction if cfg.column_local_fraction is not None \
                 else -cfg.lens_fraction * cfg.circumference_m / total
@@ -2005,11 +2070,33 @@ class ElectronLens:
             mask |= (zz >= start) & (zz < start + extent)
         return mask
 
+    def _index_eregions(self) -> None:
+        """Sorted electron regions for the indexed lookups of inside_e and guide_offset (None: keep the loops).
+
+        With disjoint regions, a position can only be in the region with the largest start at or below it, and with tapers no
+        longer than the shortest region its taper terms come from that region alone: the lookups then match the loops bit for bit.
+        """
+        r = self.eregions[np.argsort(self.eregions[:, 0], kind="stable")]
+        a, b = r[:, 0], r[:, 1]
+        disjoint = bool(np.all(b > a) and np.all(b[:-1] <= a[1:]))
+        self._ereg = (a, b) if disjoint else None
+        self._ereg_taper_ok = disjoint and self.cfg.cend_taper_m <= float(np.min(b - a))
+
+    def _eregion_of(self, zz: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        a, b = self._ereg
+        r = np.searchsorted(a, zz, side="right") - 1
+        ok = r >= 0
+        r = np.where(ok, r, 0)
+        return ok, a[r], b[r]
+
     def inside_e(self, z: np.ndarray) -> np.ndarray:
         """True where lab position z lies in an electron region (column ends option), else as inside()."""
         if self.eregions is None:
             return self.inside(z)
         zz = np.asarray(z) % self.cfg.circumference_m
+        if self._ereg is not None:
+            ok, a, b = self._eregion_of(zz)
+            return ok & (zz >= a) & (zz < b)
         mask = np.zeros(zz.shape, bool)
         for a, b, _ in self.eregions:
             mask |= (zz >= a) & (zz < b)
@@ -2023,6 +2110,14 @@ class ElectronLens:
         if self.eregions is None or not t or not d0:
             return out
         side = 1.0 if self.cfg.cend_arms == "U" else -1.0
+        if self._ereg_taper_ok:
+            ok, a, b = self._eregion_of(zz)
+            u_in, u_out = zz - a, b - zz
+            m_in = ok & (u_in >= 0) & (u_in < t)
+            m_out = ok & (u_out > 0) & (u_out < t)
+            out[m_in, 1] += d0 * (1 - u_in[m_in] / t)**2
+            out[m_out, 1] += side * d0 * (1 - u_out[m_out] / t)**2
+            return out
         for a, b, _ in self.eregions:
             u_in, u_out = zz - a, b - zz
             m_in = (u_in >= 0) & (u_in < t)
@@ -2143,13 +2238,15 @@ class ColumnEnds:
             rel = np.where(j >= 0, self.location[j % len(self.location)], self.location[-1] - length)
             where = hi - (hw - rel)
             crossed = where > lo
-            k = j % len(self.location)
-            slope = u[:, :2] / u[:, 2:3]
-            at = s.position_m[:, :2] + slope * (where - z)[:, None]
-            angle = self.theta[k].copy()
-            angle[:, 0] += -self.k1[k] * at[:, 0] - self.ks[k] * at[:, 1]
-            angle[:, 1] += self.k1[k] * at[:, 1] - self.ks[k] * at[:, 0]
-            angle = np.where(crossed[:, None], angle, 0.)
+            c = np.flatnonzero(crossed)
+            k = j[c] % len(self.location)
+            slope = u[c, :2] / u[c, 2:3]
+            at = s.position_m[c, :2] + slope * (where[c] - z[c])[:, None]
+            kick = self.theta[k].copy()
+            kick[:, 0] += -self.k1[k] * at[:, 0] - self.ks[k] * at[:, 1]
+            kick[:, 1] += self.k1[k] * at[:, 1] - self.ks[k] * at[:, 0]
+            angle = np.zeros((len(z), 2))
+            angle[c] = kick
             result.append((angle * u[:, 2:3], angle * (z - where)[:, None]))
         return result
 

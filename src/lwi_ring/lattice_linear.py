@@ -139,19 +139,25 @@ class ClosedOrbit:
 
     def __init__(self, length: float, nodes: np.ndarray, table: np.ndarray):
         self.length, self.nodes, self.table = length, nodes, table
+        self.ext_z = np.r_[self.nodes, self.length]
+        self.ext = np.ascontiguousarray(np.vstack((self.table, self.table[:1])).T)          # (4, points + 1)
+        # bound on the transverse offset anywhere (linear interpolation stays inside the nodes' hull)
+        self.max_r = float(np.max(np.hypot(self.table[:, 0], self.table[:, 2]))) if len(self.table) else 0.
+
+    def columns(self, z: np.ndarray, cols: tuple) -> np.ndarray:
+        """(n, len(cols)) closed-orbit components `cols` (0..3 = x, x', y, y') at positions z."""
+        zz = np.asarray(z) % self.length
+        return np.column_stack([np.interp(zz, self.ext_z, self.ext[k]) for k in cols])
 
     def at(self, z: np.ndarray) -> np.ndarray:
         """(n, 4) closed orbit (x, x', y, y') at positions z."""
-        zz = np.asarray(z) % self.length
-        ext_z = np.r_[self.nodes, self.length]
-        ext = np.vstack((self.table, self.table[:1]))
-        return np.column_stack([np.interp(zz, ext_z, ext[:, k]) for k in range(4)])
+        return self.columns(z, (0, 1, 2, 3))
 
     def xy(self, z: np.ndarray) -> np.ndarray:
-        return self.at(z)[:, [0, 2]]
+        return self.columns(z, (0, 2))
 
     def slopes(self, z: np.ndarray) -> np.ndarray:
-        return self.at(z)[:, [1, 3]]
+        return self.columns(z, (1, 3))
 
     def describe(self) -> dict:
         return dict(rms_xy_m=np.sqrt(np.mean(self.table[:, [0, 2]]**2, axis=0)).tolist(),

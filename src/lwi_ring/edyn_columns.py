@@ -190,8 +190,7 @@ class DynamicColumns:
     def bz_at(self, z: np.ndarray) -> np.ndarray:
         """Signed axial field (T) at lab positions z: the lattice solenoid with its polarity, else column_b_t."""
         if self.track is not None and self.cfg.solenoid_bz_t:
-            fraction = self.track.overlaps(z, np.ones_like(z), 1.0)
-            bz = self.cfg.solenoid_bz_t * (fraction * self.track.sign).sum(axis=1)
+            bz = self.cfg.solenoid_bz_t * self.track.path_fraction(z, np.ones_like(z), 1.0, signed=True)
             return bz * self.field_scale if self.field_scale != 1.0 else bz
         return np.full(len(z), self.cfg.column_b_t * self.field_scale if self.field_scale != 1.0 else self.cfg.column_b_t)
 

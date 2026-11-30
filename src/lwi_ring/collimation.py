@@ -143,8 +143,7 @@ class Collimation:
     def centre(self, z: np.ndarray) -> np.ndarray:
         if self.orbit is None:
             return np.zeros((len(z), 2))
-        co = self.orbit.at(np.asarray(z) % self.C)
-        return co[:, [0, 2]]
+        return self.orbit.xy(np.asarray(z) % self.C)
 
     # ---- one half-drift of one proton species ------------------------------------------------------------------------------------
     def process(self, s, before: np.ndarray, step: int, phase: str, partners=()) -> np.ndarray:
@@ -195,6 +194,10 @@ class Collimation:
         # the ring wall (uncontrolled)
         z1 = s.position_m[:, 2]
         cand = np.flatnonzero(alive & ~lost)
+        # only particles that can reach the narrowest aperture from the farthest closed-orbit offset need the full test
+        a_min = min(self.cfg.aperture_m, self.cfg.coll_arc_aperture_m if self.cfg.coll_arc_aperture_m is not None else np.inf)
+        reach = a_min - (self.orbit.max_r if self.orbit is not None else 0.) - 1e-9
+        cand = cand[np.hypot(s.position_m[cand, 0], s.position_m[cand, 1]) >= reach]
         rel1 = s.position_m[cand, :2] - self.centre(z1[cand])
         a1 = self.aperture_at(z1[cand])
         out = cand[np.sum(rel1**2, axis=1) >= a1**2]
