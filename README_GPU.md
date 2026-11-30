@@ -99,7 +99,7 @@ no particle leaves the bucket after turn 20. The injected beam is the same as be
 nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable.json ramp_leading_1x_rftable --shape --stop-growth=0.5 > ramp_leading_1x_rftable.log 2>&1 &
 ```
 
-It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step). In `turns.json`, the `longitudinal` entry's
+It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step with version 0.3.0; version 0.4.0 should need roughly a third of that). In `turns.json`, the `longitudinal` entry's
 `outside_separatrix_fraction` should stay near zero, and `ramp.rf_voltage_v` follows the table.
 
 ### Energy-ramp job with a smaller bucket margin (optional)
@@ -124,7 +124,7 @@ nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s1024.json leading_4x
 nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x_s2048 --shape --stop-growth=0.5 > leading_4x_s2048.log 2>&1 &
 ```
 
-They have 102 400 and 204 800 steps; at about 3.5 s per step that is about 4 and 8 days. The log gives the actual figure after an hour.
+They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.0 should need roughly a third of that. The log gives the actual figure after an hour.
 
 ### Several jobs side by side
 

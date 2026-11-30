@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.4.0 (2026-11-30)
+
+Speed-up: about 2.9 times faster per step (leading job at 4x resolution, Mac M5, MLX backend: 1.39 to 0.48 s per step). Results
+are unchanged bit for bit on the Mac: the fast and slow bit-identity suites pass, and 200 steps of the leading job, as is and with
+tight apertures and collimators, give identical particle arrays and JSON records before and after. On other platforms the new
+kernels agree with the old NumPy code to rounding.
+
+- Lattice lookups by index instead of loops over all straights: straights, solenoid edges, electron regions and kick locations.
+- Closed orbit read for the needed columns only; wall test only for particles that can reach the aperture.
+- Gamma and Landau terms computed once per step and shared by the push and the impulse ledger.
+- Numba kernels (`kernels.py`) for the wall-feedback pickup moments and field powers, particle velocities and grid coordinates.
+
+Energy ramp and new example jobs:
+
+- Energy ramp with recycling and wall-strip feedback; strip gains, collimator physics and recycling timing follow the energy;
+  flat ramp allowed; causal strip pickup layout over the ramp; collimation in the many-turn loop.
+- Example jobs: leading configuration at 8x and at 4x (1 024 and 2 048 steps per turn), ramp jobs with a tabulated RF voltage
+  (`..._rftable.json`, `..._rftable13.json`).
+- README_GPU.md: ramp jobs, the 4x jobs and running several jobs side by side.
+
+## 0.3.0
+
+CUDA backend, column ends, collimation, stored electron streams (see the tag message of v0.3.0).
