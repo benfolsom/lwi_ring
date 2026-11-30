@@ -1151,6 +1151,9 @@ class Racetrack:
         self._ov_lo = np.array([[start + shift for shift in shifts] for start in self.starts])                # (P, 3)
         self._ov_hi = np.array([[start + shift + self.ls for shift in shifts] for start in self.starts])
         self._fs_hi = np.array([start + self.ls for start in self.starts])
+        order = np.argsort(self._ov_lo.ravel(), kind="stable")
+        self._st_lo, self._st_hi = self._ov_lo.ravel()[order], self._ov_hi.ravel()[order]       # straights (all images), by start
+        self._st_sign = np.repeat(self.sign, 3)[order]
         edges, signs = [], []
         for j, start in enumerate(self.starts):
             for edge, direction in ((start, 1.), (start + self.ls, -1.)):
@@ -1173,21 +1176,15 @@ class Racetrack:
         if not len(z) or not np.max(np.abs(hi - lo)) < self._short:
             ov = self.overlaps(z, v, dt)
             return (ov * self.sign).sum(axis=1) if signed else ov.sum(axis=1)
-        k0 = self._cells(np.minimum(lo, hi))
-        total = np.zeros(len(z))
-        weight = np.zeros(len(z)) if signed else None
-        for dk in (-1, 0, 1):
-            k = k0 + dk
-            j, si = k % self.periods, k // self.periods + 1
-            ok = (si >= 0) & (si <= 2)
-            j, si = np.where(ok, j, 0), np.where(ok, si, 1)
-            c = np.clip(np.minimum(hi, self._ov_hi[j, si]) - np.maximum(lo, self._ov_lo[j, si]), 0, None)
-            c = np.where(ok, c, 0.)
-            total += c
-            if signed:
-                weight = np.where(c > 0, self.sign[j], weight)
-        total = total / (v * dt)
-        return total * weight if signed else total
+        # the only straight a step can overlap is the last one starting at or below its upper end
+        r = np.searchsorted(self._st_lo, hi, side="right") - 1
+        ok = r >= 0
+        r = np.where(ok, r, 0)
+        c = np.clip(np.minimum(hi, self._st_hi[r]) - np.maximum(lo, self._st_lo[r]), 0, None)
+        total = (0. + np.where(ok, c, 0.)) / (v * dt)          # 0. + : the loops' accumulation turns -0. into 0.
+        if signed:
+            return total * np.where(ok & (c > 0), self._st_sign[r], 0.)
+        return total
 
     def set_ramp(self, beta: float, b_scale: float, extra_k2: float) -> None:
         """Ramp state: reference beta, solenoid field scale, extra straight k^2 (ramped quadrupole make-up)."""
