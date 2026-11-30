@@ -35,7 +35,7 @@ OUT = Path(os.environ.get("LWI_RING_OUT", str(Path.cwd() / "results_local/ring_p
 # Keep that cache inside the permitted machine-local output tree as well.
 os.environ.setdefault("NUMBA_CACHE_DIR", str(OUT / "numba_cache"))
 
-from .kernels import cross_beta_z, gamma as lorentz_gamma, grid_coordinates, outside_box, searchsorted_right, velocity
+from .kernels import average_xy, error_kicks, field_sign_k, cross_beta_z, gamma as lorentz_gamma, grid_coordinates, outside_box, searchsorted_right, velocity
 from .longitudinal import Bucket, Longitudinal, matched_sample, synchrotron_tune
 from . import injection
 from core.pic.backend import PICBackend, select_backend
@@ -1323,6 +1323,11 @@ class Racetrack:
 
     def field_sign(self, z: np.ndarray) -> np.ndarray:
         """Signed unit solenoid field (0 outside, +-1 in the straights by polarity) at lab positions z."""
+        z = np.asarray(z)
+        if z.ndim == 1 and z.dtype == np.float64:
+            return field_sign_k(np.ascontiguousarray(z), float(self.cfg.circumference_m), float(self.cell), int(self.periods),
+                                np.ascontiguousarray(self.starts, dtype=np.float64), np.ascontiguousarray(self._fs_hi, dtype=np.float64),
+                                np.ascontiguousarray(self.sign, dtype=np.float64))
         zz = z % self.cfg.circumference_m
         out = np.zeros(len(z))
         k0 = self._cells(zz)
@@ -1768,7 +1773,7 @@ class RingFields:
                 continue          # no electrons alive anywhere: no column occupied
             direction = meta[indices[0]]["direction"]
             shift = self.z_shift if direction > 0 else 0.0
-            center = np.r_[np.average(positions[:, :2], axis=0, weights=weights),
+            center = np.r_[average_xy(positions, weights),
                            (direction*self.p["beta"]*C*lab_time + shift) % self.cfg.circumference_m]
             groups.append(dict(role=role, indices=indices, positions=positions,
                 charges=np.concatenate([beams[i].source_charge_c for i in indices]),
@@ -1892,6 +1897,15 @@ class LatticeErrors:
         for s, info in zip(beams, meta):
             z, u = s.position_m[:, 2], s.momentum_mc
             v = velocity(s)[:, 2]
+            q_ref = float(np.mean(self.cfg.plane_tunes(info["role"])))
+            if len(z):
+                # the loop below, per particle, in one kernel (bit for bit)
+                result.append(error_kicks(np.ascontiguousarray(z, dtype=np.float64), np.ascontiguousarray(s.position_m, dtype=np.float64),
+                                          np.ascontiguousarray(u, dtype=np.float64), np.ascontiguousarray(v, dtype=np.float64), float(dt),
+                                          float(self.spacing), int(self.count), float(length), np.ascontiguousarray(self.location, dtype=np.float64),
+                                          np.ascontiguousarray(self.dk, dtype=np.float64), np.ascontiguousarray(self.theta, dtype=np.float64),
+                                          float((q_ref * 2 * math.pi / length)**2)))
+                continue
             lo, hi = z - v * dt / 2, z + v * dt / 2
             # last location at or below hi (count may be periodic-wrapped), kicked if above lo
             j = np.floor(hi / self.spacing - 0.5).astype(int)

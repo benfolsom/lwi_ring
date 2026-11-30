@@ -302,3 +302,68 @@ def cross3(a, b):
 def gamma(s) -> np.ndarray:
     """np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1)), bit for bit."""
     return gamma_of(np.ascontiguousarray(s.momentum_mc, dtype=np.float64))
+
+
+@njit(cache=True)
+def weighted_sums_xy(position, w):
+    """np.multiply(position[:, :2], w[:, None]).sum(axis=0): NumPy sums these columns sequentially, from the first row."""
+    s0, s1 = position[0, 0] * w[0], position[0, 1] * w[0]
+    for i in range(1, w.size):
+        s0 += position[i, 0] * w[i]
+        s1 += position[i, 1] * w[i]
+    return s0, s1
+
+
+def average_xy(position: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """np.average(position[:, :2], axis=0, weights=w), bit for bit (the weight sum is NumPy's own)."""
+    if len(w) == 0:
+        return np.average(position[:, :2], axis=0, weights=w)
+    scl = w.sum()
+    if np.any(scl == 0.0):
+        raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+    s0, s1 = weighted_sums_xy(np.ascontiguousarray(position, dtype=np.float64), np.ascontiguousarray(w, dtype=np.float64))
+    return np.array([s0, s1]) / scl
+
+
+@njit(cache=True)
+def field_sign_k(z, circ, cell, periods, starts, hi, sign):
+    """Racetrack.field_sign: sign[j] where z % circ lies in [starts[j], hi[j]) for j = floor(zz / cell) - 1 .. + 1, else 0."""
+    n = z.size
+    out = np.zeros(n)
+    for i in range(n):
+        zz = z[i] % circ
+        k0 = np.int64(np.floor(zz / cell))
+        for dk in (-1, 0, 1):
+            j = k0 + dk
+            ok = j >= 0 and j < periods
+            if not ok:
+                j = 0
+            if ok and zz >= starts[j] and zz < hi[j]:
+                out[i] = sign[j]
+    return out
+
+
+@njit(cache=True)
+def error_kicks(z, pos, u, vz, dt, spacing, count, length, location, dk, theta, g2):
+    """LatticeErrors.kicks for one beam: (angle u_z, angle (z - where)) with NumPy's operation order (see the method)."""
+    n = z.size
+    du = np.empty((n, 2))
+    dx = np.empty((n, 2))
+    for i in range(n):
+        lo = z[i] - vz[i] * dt / 2
+        hi = z[i] + vz[i] * dt / 2
+        j = np.int64(np.floor(hi / spacing - 0.5))
+        k = j % count
+        where = location[k] + (j // count) * length
+        a0, a1 = 0.0, 0.0
+        if where > lo:
+            d = where - z[i]
+            gain = dk[k] * g2 * spacing
+            x0 = pos[i, 0] + (u[i, 0] / u[i, 2]) * d
+            x1 = pos[i, 1] + (u[i, 1] / u[i, 2]) * d
+            a0 = theta[k, 0] + (gain * x0) * -1.0
+            a1 = theta[k, 1] + (gain * x1) * 1.0
+        du[i, 0], du[i, 1] = a0 * u[i, 2], a1 * u[i, 2]
+        e = z[i] - where
+        dx[i, 0], dx[i, 1] = a0 * e, a1 * e
+    return du, dx
