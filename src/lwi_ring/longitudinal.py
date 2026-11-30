@@ -18,6 +18,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
+
+from .kernels import velocity
 from scipy import constants
 from scipy.optimize import brentq
 from scipy.special import erf, ndtri
@@ -177,7 +179,7 @@ class Longitudinal:
 
     def half_drift(self, s, h: float) -> None:
         """Advance positions by h, with the arc speed reduced by the path-length factor."""
-        v = s.velocity_m_s
+        v = velocity(s)
         if self.alpha:
             v[:, 2] = v[:, 2] / (1 + self.alpha * self.delta(s))
         s.position_m += h * v
@@ -194,7 +196,7 @@ class Longitudinal:
         """Dynamic delta and arc-speed ratio, used by the chromatic focusing."""
         delta = self.delta(s)
         s.delta = delta
-        s.vs_ratio = s.velocity_m_s[:, 2] / (1 + self.alpha * delta) / (self.vs_beta * C)
+        s.vs_ratio = velocity(s)[:, 2] / (1 + self.alpha * delta) / (self.vs_beta * C)
 
     def kick(self, s, dt: float, u: np.ndarray) -> None:
         """Gain of this step, V(phi_s + psi) dt / T_ref, added to u[:, 2] (the updated momentum of s,
@@ -204,7 +206,7 @@ class Longitudinal:
         t_ref = self.cfg.circumference_m / (self.beta * C)
         volts = self.wave.volts(self.phi_s + self.psi_of(s.position_m[:, 2]))
         dgamma = E * volts / (MP * C**2) * dt / t_ref
-        u[:, 2] += dgamma * C / s.velocity_m_s[:, 2]
+        u[:, 2] += dgamma * C / velocity(s)[:, 2]
 
     def update_ref(self, dt: float) -> None:
         if self.de_turn_j:

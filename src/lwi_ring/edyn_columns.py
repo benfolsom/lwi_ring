@@ -67,6 +67,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .kernels import velocity
+
 from core.pic.grid import Species
 from core.pic.kernels import C
 
@@ -581,7 +583,7 @@ class DynamicColumns:
 
         Returns the new momentum array (transverse momentum stays zero, as for a guiding centre).
         """
-        v = e.velocity_m_s
+        v = velocity(e)
         force_over_q = electric + np.cross(v, magnetic)
         bz = self.bz_at(e.position_m[:, 2])
         if self.cfg.dyn_b_scale != 1.0:
@@ -624,7 +626,7 @@ class DynamicColumns:
                 row.update(centroid_xy_m=mean.tolist(),
                            rms_xy_m=np.sqrt(np.average((xy - mean)**2, axis=0, weights=w)).tolist())
             if self.beta_ref is not None and live.any():       # ramp: electrons co-move with the protons (beta_e = beta_p)
-                bz = e.velocity_m_s[live, 2] / C
+                bz = velocity(e)[live, 2] / C
                 row["electron_beta_over_reference"] = dict(mean=float(bz.mean() / self.beta_ref), min=float(bz.min() / self.beta_ref),
                                                            max=float(bz.max() / self.beta_ref))
             rows[e.name] = row

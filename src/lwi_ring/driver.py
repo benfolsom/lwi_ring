@@ -35,6 +35,7 @@ OUT = Path(os.environ.get("LWI_RING_OUT", str(Path.cwd() / "results_local/ring_p
 # Keep that cache inside the permitted machine-local output tree as well.
 os.environ.setdefault("NUMBA_CACHE_DIR", str(OUT / "numba_cache"))
 
+from .kernels import grid_coordinates, velocity
 from .longitudinal import Bucket, Longitudinal, matched_sample, synchrotron_tune
 from . import injection
 from core.pic.backend import PICBackend, select_backend
@@ -1276,7 +1277,7 @@ class Racetrack:
 
     def omega(self, s: Species, dt: float) -> np.ndarray:
         """Per-particle omega_beta (n, 2) from the path-weighted k^2."""
-        phi = self.path_fraction(s.position_m[:, 2], s.velocity_m_s[:, 2], dt)[:, None]
+        phi = self.path_fraction(s.position_m[:, 2], velocity(s)[:, 2], dt)[:, None]
         if self.beta_now is not None:
             bc2 = (self.beta_now * C)**2
             omega_arc2, omega_straight2 = bc2 * self.k_arc**2, bc2 * (self.k_straight**2 + self.extra_k2)
@@ -1292,9 +1293,9 @@ class Racetrack:
             b = b * self.b_scale
         length = self.cfg.circumference_m
         if self.edge_in_drift:               # the whole solenoid acts inside the half-drifts (edge_drift): nothing here
-            z, v = s.position_m[:, 2], s.velocity_m_s[:, 2]
+            z, v = s.position_m[:, 2], velocity(s)[:, 2]
             return np.zeros(len(z)), np.zeros((len(z), 2)), np.zeros((len(z), 2))
-        z, v, u = s.position_m[:, 2], s.velocity_m_s[:, 2], s.momentum_mc
+        z, v, u = s.position_m[:, 2], velocity(s)[:, 2], s.momentum_mc
         bz = (self.overlaps(z, v, dt) * self.sign).sum(axis=1) * b
         lo, hi = z - v * dt / 2, z + v * dt / 2
         slope = u[:, :2] / u[:, 2:3]
@@ -1345,7 +1346,7 @@ class Racetrack:
         """
         b = self.cfg.solenoid_bz_t * self.b_scale
         length = self.cfg.circumference_m
-        v = s.velocity_m_s
+        v = velocity(s)
         if lon is not None and lon.alpha:
             v[:, 2] = v[:, 2] / (1 + lon.alpha * lon.delta(s))
         z0 = s.position_m[:, 2].copy()
@@ -1721,14 +1722,11 @@ class RingFields:
 
     def coordinates(self, position: np.ndarray, center: np.ndarray) -> np.ndarray:
         # A cell-centred translated grid, as in native ElectrostaticPIC.
-        co = np.empty_like(position)
-        co[:, :2] = (position[:, :2] - center[:2] + self.half_xy_m) / self.spacing[:2] - 0.5 + 2
-        co[:, 2] = ((position[:, 2] - center[2] + self.cfg.circumference_m / 2)
-                     % self.cfg.circumference_m) / self.lab_dz - 0.5
-        base = np.floor(co[:, :2] + (0.5 if self.cfg.shape_order == 2 else 0))
-        if self.cfg.shape_order == 2:
-            base -= 1
-        if np.any(base < 0) or np.any(base + self.cfg.shape_order >= np.asarray(self.shape[:2])):
+        co, ok = grid_coordinates(np.ascontiguousarray(position, dtype=np.float64), float(center[0]), float(center[1]),
+                                  float(center[2]), float(self.half_xy_m), float(self.spacing[0]), float(self.spacing[1]),
+                                  float(self.cfg.circumference_m), float(self.cfg.circumference_m / 2), float(self.lab_dz),
+                                  int(self.cfg.shape_order), int(self.shape[0]), int(self.shape[1]))
+        if not ok:
             raise ValueError("transverse stencil left free-space grid; enlarge half_xy_m")
         return co
 
@@ -1892,7 +1890,7 @@ class LatticeErrors:
         length = self.cfg.circumference_m
         for s, info in zip(beams, meta):
             z, u = s.position_m[:, 2], s.momentum_mc
-            v = s.velocity_m_s[:, 2]
+            v = velocity(s)[:, 2]
             lo, hi = z - v * dt / 2, z + v * dt / 2
             # last location at or below hi (count may be periodic-wrapped), kicked if above lo
             j = np.floor(hi / self.spacing - 0.5).astype(int)
@@ -2172,7 +2170,7 @@ class ElectronLens:
             if info["role"] != "proton":
                 result.append(None)
                 continue
-            v = s.velocity_m_s[:, 2]
+            v = velocity(s)[:, 2]
             ell = self.path_overlap(s.position_m[:, 2], v, dt)
             lam_e = scale * self.density_at(density, s.position_m[:, 2])
             xy, shape = s.position_m[:, :2], None
@@ -2228,7 +2226,7 @@ class ColumnEnds:
                 result.append(None)
                 continue
             z, u = s.position_m[:, 2], s.momentum_mc
-            v = s.velocity_m_s[:, 2]
+            v = velocity(s)[:, 2]
             lo, hi = z - v * dt / 2, z + v * dt / 2
             hw = hi % length
             j = np.searchsorted(self.location, hw, side="right") - 1
@@ -2475,20 +2473,23 @@ def landau_extra(s: Species, omega_beta: float, terms: dict) -> np.ndarray:
 
 def push_with_focusing(s: Species, electric: np.ndarray, magnetic: np.ndarray,
                        dt: float, omega_beta: float, backend: PICBackend,
-                       terms: dict | None = None) -> np.ndarray:
+                       terms: dict | None = None, gamma_particle: np.ndarray | None = None,
+                       extra: np.ndarray | None = None) -> np.ndarray:
     """F_ext=-gamma_particle*m*omega_beta²*(x,y,0); native Boris q/m seam.
 
     Acceleration fields use an artificial q/m=1 SI for the push only: qE/m
     plus F_ext/m, and qB/m. The actual source and observer charges stay physical.
     This applies focusing to a neutral H-minus beam with unchanged inertia.
-    ``terms`` (from landau_terms) adds the octupole-like and chromatic forces.
+    ``terms`` (from landau_terms) adds the octupole-like and chromatic forces. ``gamma_particle`` and ``extra`` (landau_extra) may be
+    passed in when the caller has them for the same state.
     """
     omega_beta = np.asarray(omega_beta)
-    gamma_particle = np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1))
+    if gamma_particle is None:
+        gamma_particle = np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1))
     acceleration = electric * (s.charge_c / s.mass_kg)
     acceleration[:, :2] -= gamma_particle[:, None] * omega_beta**2 * s.position_m[:, :2]
     if terms is not None:
-        acceleration[:, :2] -= gamma_particle[:, None] * landau_extra(s, omega_beta, terms)
+        acceleration[:, :2] -= gamma_particle[:, None] * (landau_extra(s, omega_beta, terms) if extra is None else extra)
     scaled_b = magnetic * (s.charge_c / s.mass_kg)
     return backend.to_host(backend.push(s.momentum_mc, acceleration, scaled_b,
                            np.ones(len(s.position_m)), dt)).astype(float)
@@ -2574,7 +2575,7 @@ def drift_beam(s: Species, role: str, h: float, lon, track) -> None:
     elif lon and role == "proton":
         lon.half_drift(s, h)
     else:
-        s.position_m += h * s.velocity_m_s
+        s.position_m += h * velocity(s)
 
 
 def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
@@ -2777,9 +2778,13 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
                   for s,info in zip(beams,meta)]
         landau_step = [ramp.landau_terms(terms) for terms in landau] if ramp else landau
         sols = [track.solenoid(s,dt) if track and info["role"] != "electron" else None for s, info in zip(beams, meta)]
+        # gamma and the Landau terms of the pre-push state, shared by the push and the impulse ledger below (s is unchanged between)
+        gammas = [None if info["role"] == "electron" else np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1)) for s, info in zip(beams, meta)]
+        extras = [None if info["role"] == "electron" or terms is None else landau_extra(s, np.asarray(om), terms)
+                  for s, info, om, terms in zip(beams, meta, omegas, landau_step)]
         updated = [dyn.push(s,e,b,dt) if info["role"] == "electron" else
-                   push_with_focusing(s,e,with_solenoid(b,sol),dt,om,backend,terms)
-                   for s,e,b,om,sol,terms,info in zip(beams,electric,magnetic,omegas,sols,landau_step,meta)]
+                   push_with_focusing(s,e,with_solenoid(b,sol),dt,om,backend,terms,gam,ext)
+                   for s,e,b,om,sol,terms,info,gam,ext in zip(beams,electric,magnetic,omegas,sols,landau_step,meta,gammas,extras)]
         lens_du = lens.kicks(beams, meta, dt) if lens else [None]*len(beams)
         for u, du in zip(updated, lens_du):
             if du is not None:
@@ -2807,12 +2812,12 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
             lon.update_ref(dt)
         for i, (s, u) in enumerate(zip(beams, updated)):
             if meta[i]["role"] != "electron":
-                gamma = np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1))
+                gamma = gammas[i]
                 external_dp = -gamma[:,None]*s.mass_kg*omegas[i]**2*s.position_m[:,:2]*dt
                 if landau_step[i] is not None:
-                    external_dp = external_dp - gamma[:,None]*s.mass_kg*landau_extra(s,omegas[i],landau_step[i])*dt
+                    external_dp = external_dp - gamma[:,None]*s.mass_kg*extras[i]*dt
                 if sols[i] is not None:
-                    v = s.velocity_m_s
+                    v = velocity(s)
                     external_dp = external_dp + s.charge_c*sols[i][0][:,None]*np.column_stack((v[:,1],-v[:,0]))*dt \
                         + sols[i][1]*s.mass_kg*C
                 if lens_du[i] is not None:

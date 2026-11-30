@@ -12,6 +12,8 @@ from llvmlite import ir
 from numba import njit, types
 from numba.extending import intrinsic
 
+from scipy.constants import c as C          # = core.pic.kernels.C
+
 
 @intrinsic
 def _fma(typingctx, x, y, z):
@@ -61,3 +63,39 @@ def powers(zb, lmax):
             pr, pi = cmul(pr, pi, xr, xi)
             pw[i, m] = complex(pr, pi)
     return pw
+
+
+@njit(cache=True)
+def _velocity(u, c):
+    n = u.shape[0]
+    v = np.empty((n, 3))
+    for i in range(n):
+        g = np.sqrt(1 + ((u[i, 0] * u[i, 0] + u[i, 1] * u[i, 1]) + u[i, 2] * u[i, 2]))
+        for k in range(3):
+            v[i, k] = (c * u[i, k]) / g
+    return v
+
+
+def velocity(s) -> np.ndarray:
+    """Species.velocity_m_s (C u / sqrt(1 + |u|^2)), bit for bit."""
+    return _velocity(np.ascontiguousarray(s.momentum_mc, dtype=np.float64), C)
+
+
+@njit(cache=True)
+def grid_coordinates(position, cx, cy, cz, half, sx, sy, circ, half_circ, lab_dz, order, nx, ny):
+    """RingFields.coordinates: cell coordinates (n, 3) and whether every transverse stencil stays on the grid."""
+    n = position.shape[0]
+    co = np.empty((n, 3))
+    ok = True
+    for i in range(n):
+        x = (position[i, 0] - cx + half) / sx - 0.5 + 2
+        y = (position[i, 1] - cy + half) / sy - 0.5 + 2
+        co[i, 0], co[i, 1] = x, y
+        co[i, 2] = ((position[i, 2] - cz + half_circ) % circ) / lab_dz - 0.5
+        if order == 2:
+            bx, by = np.floor(x + 0.5) - 1, np.floor(y + 0.5) - 1
+        else:
+            bx, by = np.floor(x + 0), np.floor(y + 0)
+        if bx < 0 or by < 0 or bx + order >= nx or by + order >= ny:
+            ok = False
+    return co, ok
