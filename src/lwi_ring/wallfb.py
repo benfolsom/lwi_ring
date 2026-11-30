@@ -49,6 +49,8 @@ import math
 
 import numpy as np
 
+from .kernels import powers, wfb_pickup
+
 from core.pic.kernels import C
 
 EPS0 = 8.8541878128e-12
@@ -256,11 +258,9 @@ class WallFeedback:
             m = valid[b]
             bb, qq, zl = b[m], w[live][m], xy[m]
             q0 += np.bincount(bb, qq, self.nb)
-            zp = np.ones_like(zl)
+            re, im = wfb_pickup(bb, qq, zl, self.nb, self.lmax)        # sums of q z^l per bin, as bincount(bb, (qq zl^l).real/.imag)
             for l in range(self.lmax):
-                zp = zp * zl
-                v = qq * zp
-                M[:, l] += np.bincount(bb, v.real, self.nb) + 1j * np.bincount(bb, v.imag, self.nb)
+                M[:, l] += re[l] + 1j * im[l]
         if self.lam_pk is None:
             pr = [(w_, b_) for (s, info, live, zz, b_, xy) in parts if info["role"] == "proton" for w_ in [s.population[live] * QE]]
             h = sum(np.bincount(b_, w_, self.nb) for w_, b_ in pr)
@@ -316,9 +316,7 @@ class WallFeedback:
             r = np.abs(xys)
             rmax = 0.95 * self.bore.b
             zb = np.conj(np.where(r > rmax, xys * rmax / np.maximum(r, 1e-300), xys)) / self.bore.b
-            pw = np.ones((len(zb), self.lmax), complex)
-            for m in range(1, self.lmax):
-                pw[:, m] = pw[:, m - 1] * zb
+            pw = powers(zb, self.lmax)
             G = pw @ self.F
             Ef = E1.real * G[:, 0] + E1.imag * G[:, 1] + c2.real * G[:, 2] + c2.imag * G[:, 3]
             rows = live[sel]
