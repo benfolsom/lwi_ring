@@ -55,7 +55,8 @@ nohup python -m lwi_ring.studyrun examples/test_job_gpu.json test_job_gpu --shap
 
 Output goes to `$LWI_RING_OUT/<NAME>/` (an existing directory of that name is replaced). `--stop-growth=0.5` ends the run if the 4-D
 emittance grows by 50%. Progress is in `$LWI_RING_OUT/<NAME>/progress.json` and in the log. `key=value` overrides after the name
-are accepted, e.g. `turns=5`. Run one job at a time per GPU. A 24 GB card is ample (the largest configurations need a few GB).
+are accepted, e.g. `turns=5`. A 24 GB card is ample (the largest configurations need a few GB), and several jobs can share one GPU
+(see "Several jobs side by side" below).
 
 ### Longer job: leading configuration at 8x resolution
 
@@ -73,7 +74,7 @@ send the files listed in section 4. It can be stopped and restarted from the beg
 ### Energy-ramp job: leading configuration, 400 to 1500 MeV
 
 `examples/ramp_leading_1x_q838_s1024.json` ramps the leading configuration (recycled streams, wall strips, column ends, collimation) from
-400 to 1500 MeV in about 500 turns (520 turns in all, the last ones at constant energy), with the compensation fraction tapered to hold the
+400 to 1500 MeV in about 500 turns (520 turns in all, the last ones at constant energy), with the compensation fraction scaled with energy to hold the
 residual space-charge tune shift, the column size shrinking adiabatically, an RF voltage that rises as needed (minimum-phase programme)
 and the strip gains and foil physics following the energy. It runs like the other jobs:
 
@@ -101,6 +102,38 @@ nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable.js
 It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step). In `turns.json`, the `longitudinal` entry's
 `outside_separatrix_fraction` should stay near zero, and `ramp.rf_voltage_v` follows the table.
 
+### Energy-ramp job with a smaller bucket margin (optional)
+
+`examples/ramp_leading_1x_q838_s1024_rftable13.json` is the programmed-RF ramp job with a voltage table that raises the bucket area
+to 1.3 times its injection value instead of 1.6 (peak voltage about 6.2 MV instead of 6.9 MV). In the one-dimensional check 0.1-0.4%
+of the beam ends outside the bucket. It shows how sensitive the transverse result is to the RF margin. Run it under its own name:
+
+```bash
+nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable13.json ramp_leading_1x_rftable13 --shape --stop-growth=0.5 > ramp_leading_1x_rftable13.log 2>&1 &
+```
+
+### Leading configuration at 4x resolution, two step sizes
+
+`examples/leading_4x_q838_s1024.json` and `examples/leading_4x_q838_s2048.json` are the 8x job with 262 144 macroparticles per
+bunch, at 1 024 and 2 048 steps per turn, for 100 turns. In the 8x run the emittance growth (0.0048% per turn) matched that of the
+integrator without beam at the same step size, so it was numerical. Halving the step should reduce it to about 0.0026% per turn if
+the beam adds nothing. Run them under their own names:
+
+```bash
+nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s1024.json leading_4x_s1024 --shape --stop-growth=0.5 > leading_4x_s1024.log 2>&1 &
+nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x_s2048 --shape --stop-growth=0.5 > leading_4x_s2048.log 2>&1 &
+```
+
+They have 102 400 and 204 800 steps; at about 3.5 s per step that is about 4 and 8 days. The log gives the actual figure after an hour.
+
+### Several jobs side by side
+
+Each job runs mostly on one CPU core, and the GPU is busy for less than a tenth of each step, so several jobs can run at once, each
+started with its own `nohup` command as above, all with `"backend": "cupy"` on the same GPU. Run at most one job per free CPU core,
+leaving one or two cores for the system: on a 6-core machine, four jobs. More threads per job do not help (the CPU work is
+single-threaded), so keep `OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1`. Jobs sharing the machine may each run a few per cent slower; compare
+the seconds per step in the logs after the first hour. `nvidia-smi` lists the jobs and their GPU memory.
+
 ## 4. Files to send back (from `$LWI_RING_OUT/<NAME>/`)
 
 | File | Send |
@@ -115,4 +148,4 @@ It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per
 
 On an Apple M5 GPU (MLX backend) only about 5% of a step of the largest configurations is GPU kernel time; the rest is single-threaded
 CPU work (collimation, wall feedback, dynamic electron columns). A faster GPU therefore changes the run time by a few per cent at most,
-and a faster CPU core helps more. Several jobs can run side by side on separate CPU cores (with `backend` `"cpu"`), one per core.
+and a faster CPU core helps more. Several jobs can run side by side, one per CPU core, sharing the GPU (see "Several jobs side by side").
