@@ -118,10 +118,32 @@ def _search_right(a, x):
 
 @njit(cache=True)
 def search_right(a, keys):
-    """np.searchsorted(a, keys, side="right") (a sorted, no NaN in a)."""
+    """np.searchsorted(a, keys, side="right") (a sorted, no NaN in a): a first guess from the key's place between a[0] and a[-1],
+    then a walk to the exact count of entries <= key (the guess affects the speed only)."""
+    m = a.size
     out = np.empty(keys.size, np.int64)
+    if m == 0:
+        out[:] = 0
+        return out
+    lo0, span = a[0], a[m - 1] - a[0]
     for i in range(keys.size):
-        out[i] = _search_right(a, keys[i])
+        x = keys[i]
+        if not (x >= lo0) or not (span > 0):        # below the table, NaN, or a single value: plain binary search
+            out[i] = _search_right(a, x)
+            continue
+        if x >= a[m - 1]:
+            out[i] = m
+            continue
+        j = int((x - lo0) / span * (m - 1))
+        if j < 0:
+            j = 0
+        if j > m - 1:
+            j = m - 1
+        while j > 0 and a[j] > x:
+            j -= 1
+        while j < m and a[j] <= x:
+            j += 1
+        out[i] = j
     return out
 
 
@@ -185,8 +207,7 @@ def wfb_slices(position, w, zref, circ, binw, nb, valid, lmax):
     b = np.empty(cnt, np.int64)
     xy = np.empty(cnt, np.complex128)
     q = np.zeros(nb)
-    re = np.zeros((lmax, nb))
-    im = np.zeros((lmax, nb))
+    acc = np.zeros((nb, 2 * lmax))                          # per slice: re, im of harmonic 1, 2, ... (contiguous per slice)
     k = 0
     for i in range(n):
         if w[i] == 0:
@@ -208,8 +229,10 @@ def wfb_slices(position, w, zref, circ, binw, nb, valid, lmax):
             pr, pi = 1.0, 0.0
             for l in range(lmax):
                 pr, pi = cmul(pr, pi, xr, xi)
-                re[l, s] += wq * pr
-                im[l, s] += wq * pi
+                acc[s, 2 * l] += wq * pr
+                acc[s, 2 * l + 1] += wq * pi
+    re = np.ascontiguousarray(acc[:, 0::2].T)
+    im = np.ascontiguousarray(acc[:, 1::2].T)
     return live, zz, b, xy, q, re, im
 
 
