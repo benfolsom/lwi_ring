@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2 (2026-12-01)
+
+Recirculator for the stored electron beam (options `recirc_*`, all inert at their defaults):
+
+- return-line longitudinal space charge, induction correction and fill for the stored electrons (`recirc_long`);
+- stored electrons keep their own positions; feedback referenced to the line and damped (`recirc_fb_ref`, `recirc_damp`);
+- periodic (closed-loop) return line (`recirc_periodic`);
+- review fixes: delayed feedback after losses, empty bunch, per-set reset, voltage limit with gain, refresh of live electron factors.
+
+Validation on the Mac: the fast bit-identity suite and the recirculator test pass; 300 steps of a periodic return-line job on this
+version and on the code that first ran it are identical bit for bit.
+
 ## 0.4.1 (2026-12-01)
 
 Speed-up: about 1.35 times faster per step than 0.4.0 (leading job at 4x resolution, Mac M5, MLX backend: 0.456 to 0.338 s per step;
