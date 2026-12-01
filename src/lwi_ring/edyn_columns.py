@@ -128,6 +128,8 @@ class DynamicColumns:
         self.ncall = 0
         self.track_log: list = []
         self.rc = Recycler(cfg, lens) if cfg.recycle_stride else None
+        if self.rc is not None:
+            self.rc.gamma, self.rc.beta = p["gamma"], p["beta"]
         self.field_scale = 1.0                            # ramp: confining-field scale (ramp_solenoid_follow)
         self.ramp_sigma = 1.0                             # ramp: fixed gun size relative to injection (ramp_column_sigma)
         self.beta_ref = None                              # ramp: reference beta of the step (electron-velocity diagnostic)
@@ -181,6 +183,8 @@ class DynamicColumns:
         each step), confining-field scale, fixed gun size scale, and the station side-kick rigidity."""
         self.local, self.field_scale, self.ramp_sigma = local, field_scale, sigma_scale
         self.beta_ref = beta
+        if self.rc:
+            self.rc.gamma, self.rc.beta = gamma, beta
         if self.rc:
             self.rc.report_timing = True
         if self.K:
@@ -260,6 +264,8 @@ class DynamicColumns:
             if not hasattr(e, "proton_name"):
                 continue
             proton = by_name[e.proton_name]
+            if self.rc and self.rc.lsc is not None:
+                self.rc.turn_pass(e, proton)     # once per turn: return-line map of the electron set that has just crossed the columns
             if self.cfg.dyn_electron_bore_m:
                 self.absorb_wall(e)              # before storing exits for recycling
             if self.cfg.dyn_aperture_kill and not self.cfg.coll_enabled():   # with collimation the wall is collimation.py's
@@ -670,8 +676,37 @@ class Recycler:
         self.swap_steps = int(round(cfg.circumference_m / getattr(cfg, "harmonic", 2) / (cfg.circumference_m / cfg.steps_per_turn)))
         self.wbuf, self.pref = {}, {}                  # swap only: latest wrap exit per bunch (survives the later stores), proton objects
         self.off, self.src, self.when, self.sgen, self.gen, self.fac = {}, {}, {}, {}, {}, {}
+        self.lsc = None                                # return-line longitudinal map (recirc.py), inert unless recirc_long
+        self.gamma = self.beta = None                  # set by DynamicColumns
+        self.fb = {}                                   # loss/scrape factor without the longitudinal charge factor
+        if getattr(cfg, "recirc_long", False):
+            from .recirc import ReturnLine
+            self.lsc = ReturnLine(cfg)
+            self.spt = int(cfg.steps_per_turn)
         self.stat = dict(fresh=0, recycled=0, scraped_weight=0.0, recycled_weight=0.0, m_in2=0.0, m_out2=0.0, q_in2=0.0, q_out2=0.0,
                          groups=0, wrap_births=0, wrap_replaced=0)
+
+    def cur_set(self) -> int:
+        """Electron set that meets the protons in the present turn (recirc_sets interleaved sets)."""
+        return (self.step // self.spt) % self.lsc.sets
+
+    def turn_pass(self, e, proton) -> None:
+        """At each turn boundary apply the return-line map to the set that crossed the columns in the turn just ended (it travels the
+        return line while the other set is in the ring) and refresh its charge factors."""
+        if self.step % self.spt:
+            return
+        k = self.step // self.spt
+        if k < 1:
+            return
+        z = proton.position_m[:, 2]
+        w = proton.population
+        circ = self.cfg.circumference_m
+        ph = np.exp(2j * np.pi * z / circ)
+        z0 = np.angle(np.sum(w * ph)) * circ / (2 * np.pi) if w.sum() > 0 else 0.0
+        u = (z - z0 + 0.5 * circ) % circ - 0.5 * circ
+        self.lsc.run_pass(e.name, (k - 1) % self.lsc.sets, u, w, self.fb[e.name], self.gamma, self.beta)
+        # electrons already in a column take the factor of the set now meeting the protons (and of the refreshed map)
+        self.fac[e.name] = self.fb[e.name] * self.lsc.c[e.name][k % self.lsc.sets]
 
     def expected_lag(self) -> float | None:
         """Steps a slice needs from the end of column k to the start of column k + d (the proton path between them, with beta_e = beta_p
@@ -703,6 +738,9 @@ class Recycler:
         self.sgen[name] = np.zeros((d, n), int)
         self.gen[name] = np.zeros(n, int)
         self.fac[name] = np.ones(n)
+        if self.lsc is not None:
+            self.lsc.create(name, n)
+            self.fb[name] = np.ones(n)
         if self.swap:
             self.wbuf[name] = dict(ok=np.zeros((d, n), bool), off=np.zeros((d, n), complex), when=np.zeros((d, n), int),
                                    sgen=np.zeros((d, n), int))
@@ -762,6 +800,9 @@ class Recycler:
         fresh_i = bidx[~rec]
         self.gen[name][fresh_i] = 0
         self.fac[name][fresh_i] = 1.0
+        if self.lsc is not None:
+            self.fb[name][fresh_i] = 1.0
+            self.lsc.reset(name, self.cur_set(), fresh_i)
         self.stat["fresh"] += len(fresh_i)
         if not rec.any():
             return xy
@@ -805,6 +846,9 @@ class Recycler:
                     self.stat["fresh"] += len(ii)       # swap start-up / no donor: counted as fresh births
                 self.gen[name][ii] = 0
                 self.fac[name][ii] = 1.0
+                if self.lsc is not None:
+                    self.fb[name][ii] = 1.0
+                    self.lsc.reset(name, self.cur_set(), ii)
                 continue
             o = off[pool]
             m = np.sum(w * o) / w.sum()
@@ -846,6 +890,7 @@ class Recycler:
                 S2 = _cov(ro)
                 q_out = S2[0, 0] - S2[1, 1] + 2j * S2[0, 1]
                 tr_out = max(np.trace(S2), 1e-300)
+            rep = None
             if wrap:
                 self.stat["wrap_births"] += len(ii)
                 if self.cfg.recycle_replace:
@@ -854,6 +899,14 @@ class Recycler:
                     fac = np.where(rep, 1.0, fac)
                     self.gen[name][ii[rep]] = 0
                     self.stat["wrap_replaced"] += int(rep.sum())
+            if self.lsc is not None:                    # longitudinal charge factor of the slice (1 exactly while it sits on its proton)
+                cs = self.cur_set()
+                cj = self.lsc.c[name][cs][ii]
+                if rep is not None:
+                    cj = np.where(rep, 1.0, cj)
+                    self.lsc.reset(name, cs, ii[rep])
+                self.fb[name][ii] = fac
+                fac = fac * cj
             self.fac[name][ii] = fac
             xy[sel, 0], xy[sel, 1] = new.real, new.imag
             tr = max(np.trace(S), 1e-300)
@@ -929,7 +982,8 @@ class Recycler:
         g = max(self.stat["groups"], 1)
         timing = dict(transport_lag_steps=dict(mean=self.lag["sum"] / max(self.lag["n"], 1), min=self.lag["min"], max=self.lag["max"],
                                                expected=self.expected_lag(), groups=self.lag["n"])) if self.report_timing else {}
-        return dict(**timing, stride=self.d, fresh_births=self.stat["fresh"], recycled_births=self.stat["recycled"],
+        lsc = dict(longitudinal=self.lsc.describe()) if self.lsc is not None else {}
+        return dict(**timing, **lsc, stride=self.d, fresh_births=self.stat["fresh"], recycled_births=self.stat["recycled"],
                     scraped_weight=self.stat["scraped_weight"], recycled_weight=self.stat["recycled_weight"],
                     centroid_in_rms_m=float(np.sqrt(self.stat["m_in2"] / g)), centroid_out_rms_m=float(np.sqrt(self.stat["m_out2"] / g)),
                     strain_in_rms=float(np.sqrt(self.stat["q_in2"] / g)), strain_out_rms=float(np.sqrt(self.stat["q_out2"] / g)),
