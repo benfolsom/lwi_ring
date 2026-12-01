@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1 (2026-12-01)
+
+Speed-up: about 1.35 times faster per step than 0.4.0 (leading job at 4x resolution, Mac M5, MLX backend: 0.456 to 0.338 s per step;
+about 4.1 times faster than 0.3.0). Results are unchanged bit for bit on the Mac: the fast and slow bit-identity suites pass, and
+200 steps of the leading job, as is and with tight apertures and collimators, give identical particle arrays and JSON records before
+and after. On other platforms the new kernels agree with the old NumPy code to rounding.
+
+- Numba kernels with NumPy's own operation order: closed-orbit interpolation, lattice searches, the wall-feedback pickup in one
+  pass, the magnetic cross products, the out-of-box and collimator crossing tests, the Lorentz factor, the weighted beam centre,
+  the solenoid field sign and the lattice-error kicks.
+- README_GPU.md: several jobs side by side need one output root each (`--out-root=`); run-time estimates updated.
+
 ## 0.4.0 (2026-11-30)
 
 Speed-up: about 2.9 times faster per step (leading job at 4x resolution, Mac M5, MLX backend: 1.39 to 0.48 s per step). Results

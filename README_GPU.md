@@ -99,7 +99,7 @@ no particle leaves the bucket after turn 20. The injected beam is the same as be
 nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable.json ramp_leading_1x_rftable --shape --stop-growth=0.5 > ramp_leading_1x_rftable.log 2>&1 &
 ```
 
-It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step with version 0.3.0; version 0.4.0 should need roughly a third of that). In `turns.json`, the `longitudinal` entry's
+It has the same 532 480 steps as the first ramp job (about 3.8 days at 0.6 s per step with version 0.3.0; version 0.4.1 should need roughly a quarter of that). In `turns.json`, the `longitudinal` entry's
 `outside_separatrix_fraction` should stay near zero, and `ramp.rf_voltage_v` follows the table.
 
 ### Energy-ramp job with a smaller bucket margin (optional)
@@ -124,12 +124,20 @@ nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s1024.json leading_4x
 nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x_s2048 --shape --stop-growth=0.5 > leading_4x_s2048.log 2>&1 &
 ```
 
-They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.0 should need roughly a third of that. The log gives the actual figure after an hour.
+They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.1 should need roughly a quarter of that. The log gives the actual figure after an hour.
 
 ### Several jobs side by side
 
-Each job runs mostly on one CPU core, and the GPU is busy for less than a tenth of each step, so several jobs can run at once, each
-started with its own `nohup` command as above, all with `"backend": "cupy"` on the same GPU. Run at most one job per free CPU core,
+Each job runs mostly on one CPU core, and the GPU is busy for less than a tenth of each step, so several jobs can run at once, all
+with `"backend": "cupy"` on the same GPU. Each job locks its output root, so a second job with the same root stops at once (exit 1,
+`BlockingIOError` in its log). Give every job its own root with `--out-root=`; its files are then in `$LWI_RING_OUT/<NAME>_root/<NAME>/`:
+
+```bash
+nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x_s2048 --out-root=$LWI_RING_OUT/leading_4x_s2048_root --shape --stop-growth=0.5 > leading_4x_s2048.log 2>&1 &
+nohup python -m lwi_ring.studyrun examples/ramp_leading_1x_q838_s1024_rftable.json ramp_leading_1x_rftable --out-root=$LWI_RING_OUT/ramp_leading_1x_rftable_root --shape --stop-growth=0.5 > ramp_leading_1x_rftable.log 2>&1 &
+```
+
+A job already running without `--out-root` keeps the default root; leave it running. Run at most one job per free CPU core,
 leaving one or two cores for the system: on a 6-core machine, four jobs. More threads per job do not help (the CPU work is
 single-threaded), so keep `OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1`. Jobs sharing the machine may each run a few per cent slower; compare
 the seconds per step in the logs after the first hour. `nvidia-smi` lists the jobs and their GPU memory.
