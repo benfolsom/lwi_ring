@@ -10,7 +10,8 @@ orbit, which the electron columns follow; (3) a reference for the mode mixing of
 State (x, x', y, y') with slopes x' = dx/dz. Bulk (wave numbers kx, ky, solenoid K = sign q B / 2p):
     x'' = -kx^2 x + 2 K y',   y'' = -ky^2 y - 2 K x'.
 Solenoid edges (hard edge): entry dx' = +K y, dy' = -K x; exit the opposite. Lattice errors, as in
-LatticeErrors: dx' = -g x + theta_x, dy' = +g y + theta_y at z_j = (j + 1/2) C/M.
+LatticeErrors: dx' = -g x + theta_x, dy' = +g y + theta_y at z_j = (j + 1/2) C/M. With
+linear_column_ends, also the column-end kicks and skew trims of ColumnEnds.
 """
 from __future__ import annotations
 
@@ -28,6 +29,13 @@ def bulk_matrix(kx2: float, ky2: float, k_sol: float, length: float) -> np.ndarr
     return expm(a * length)
 
 
+def bulk_driven(kx2: float, ky2: float, drive: float, length: float) -> np.ndarray:
+    """5x5 map of x'' = -kx2 x + drive, y'' = -ky2 y (a bend's dispersion drive h delta)."""
+    a = np.zeros((5, 5))
+    a[0, 1], a[1, 0], a[1, 4], a[2, 3], a[3, 2] = 1, -kx2, drive, 1, -ky2
+    return expm(a * length)
+
+
 def affine(m4: np.ndarray, d4: np.ndarray | None = None) -> np.ndarray:
     m = np.eye(5)
     m[:4, :4] = m4
@@ -39,12 +47,14 @@ def affine(m4: np.ndarray, d4: np.ndarray | None = None) -> np.ndarray:
 class LinearLattice:
     """Sections, thin kicks and cumulative maps of the driver's zero-current ring."""
 
-    def __init__(self, cfg, p: dict, track=None, errors=None):
+    def __init__(self, cfg, p: dict, track=None, errors=None, delta: float = 0.0):
         from .driver import MP, C   # deferred: ring_driver imports this module's users
         self.cfg, self.length = cfg, cfg.circumference_m
         tunes = cfg.plane_tunes()
-        # sections: (z0, z1, kx2, ky2, K)
+        # sections: (z0, z1, kx2, ky2, K), with real arcs (z0, z1, kx2, ky2, 0, h): x'' gains the drive h delta
         self.sections: list[tuple] = []
+        self.delta = delta
+        arc = getattr(cfg, "arc_lattice", None)
         # thin elements at a position: (z, 5x5 matrix)
         self.thin: list[tuple] = []
         brho = p["gamma"] * p["beta"] * MP * C / E_CHARGE           # B rho (T m)
@@ -57,7 +67,15 @@ class LinearLattice:
                 ksol = track.sign[j] * kk
                 a, b = start, start + track.ls
                 self.sections.append((a, b, track.k_straight[0]**2, track.k_straight[1]**2, ksol))
-                self.sections.append((b, start + track.ls + track.la, track.k_arc[0]**2, track.k_arc[1]**2, 0.))
+                if arc is None:
+                    self.sections.append((b, start + track.ls + track.la, track.k_arc[0]**2, track.k_arc[1]**2, 0.))
+                else:
+                    z = b
+                    for kind, length, k1, h, _ in arc:
+                        length, k1, h = float(length), float(k1), float(h)
+                        if length > 0:
+                            self.sections.append((z, z + length, h * h + k1, -k1, 0., h) if kind != "drift" else (z, z + length, 0., 0., 0., 0.))
+                        z += length
                 if kk:
                     self.thin.append((a, self._edge(ksol)))
                     self.thin.append((b, self._edge(-ksol)))
@@ -70,6 +88,11 @@ class LinearLattice:
                 kick[1, 0], kick[3, 2] = -gain, gain
                 kick[1, 4], kick[3, 4] = errors.theta[j, 0], errors.theta[j, 1]
                 self.thin.append((errors.location[j], kick))
+        self.has_column_ends = bool(getattr(cfg, "linear_column_ends", False))
+        if self.has_column_ends:
+            from .driver import ColumnEnds, column_end_kicks
+            if column_end_kicks(cfg):
+                self.thin.extend(ColumnEnds(cfg, p).thin_matrices())
         self.thin.sort(key=lambda item: item[0])
 
     @staticmethod
@@ -106,7 +129,10 @@ class LinearLattice:
                 cumulative[a] = m.copy()
             if b - a > 0:
                 sec = self._section_at(0.5 * (a + b))
-                m = affine(bulk_matrix(sec[2], sec[3], sec[4], b - a)) @ m
+                if len(sec) > 5 and sec[5] and self.delta:
+                    m = bulk_driven(sec[2], sec[3], sec[5] * self.delta, b - a) @ m
+                else:
+                    m = affine(bulk_matrix(sec[2], sec[3], sec[4], b - a)) @ m
         for z, kick in thin:
             if z == self.length:
                 m = kick @ m

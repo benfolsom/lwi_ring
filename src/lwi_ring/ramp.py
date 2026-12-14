@@ -121,10 +121,14 @@ def validate(cfg) -> None:
         raise ValueError("rf_voltage_table: [[t_s, scale], ...] ascending in time")
     if not 0 <= cfg.ramp_solenoid_follow <= 1 or not cfg.ramp_quad_scale > 0:
         raise ValueError("ramp_solenoid_follow in [0, 1]; ramp_quad_scale positive")
-    if cfg.ramp_solenoid_follow and not (cfg.racetrack() and cfg.solenoid_bz_t and cfg.solenoid_retune):
-        raise ValueError("a ramped solenoid needs a periodic solenoid lattice with solenoid_retune")
-    if cfg.racetrack() and cfg.solenoid_bz_t and not cfg.solenoid_retune:
-        raise ValueError("a ramp with a solenoid lattice needs solenoid_retune (the quads make up the Larmor focusing)")
+    if getattr(cfg, "arc_lattice", None) is not None:
+        if cfg.ramp_solenoid_follow != 1:
+            raise ValueError("a ramp with real arcs needs ramp_solenoid_follow = 1 (the optics scale with the rigidity)")
+    else:
+        if cfg.ramp_solenoid_follow and not (cfg.racetrack() and cfg.solenoid_bz_t and cfg.solenoid_retune):
+            raise ValueError("a ramped solenoid needs a periodic solenoid lattice with solenoid_retune")
+        if cfg.racetrack() and cfg.solenoid_bz_t and not cfg.solenoid_retune:
+            raise ValueError("a ramp with a solenoid lattice needs solenoid_retune (the quads make up the Larmor focusing)")
     if not 0 < cfg.ramp_regrid_tol <= 0.2:
         raise ValueError("ramp_regrid_tol in (0, 0.2]")
     if not 0 < cfg.rf_phase_max_deg < 90:

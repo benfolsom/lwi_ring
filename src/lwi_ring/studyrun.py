@@ -42,7 +42,7 @@ class ColumnDiagnostics:
     def __init__(self, cfg: rd.Config, path: Path, every: int = 4, shape: bool = False, stop_growth: float | None = None):
         self.cfg, self.path, self.every, self.shape, self.stop_growth = cfg, Path(path), every, shape, stop_growth
         p = rd.physics(cfg)
-        self.lens = rd.ElectronLens(cfg, p)
+        self.lens = rd.ElectronLens(cfg, p) if cfg.lens_enabled() else None      # None: a lattice-only run (no columns)
         self.track = rd.Racetrack(cfg, p) if cfg.racetrack() else None
         self.NB = cfg.lattice_periods
         self.cell = cfg.circumference_m / self.NB
@@ -74,7 +74,7 @@ class ColumnDiagnostics:
                 continue
             pos, w = pos[sel], w[sel]
             zz = pos[:, 2] % cfg.circumference_m
-            ax = self.lens.axis_at(zz)
+            ax = self.lens.axis_at(zz) if self.lens is not None else None
             r = pos[:, :2] - (0. if ax is None else ax)
             zc = r[:, 0] + 1j * r[:, 1]
             j = np.minimum((zz / cell).astype(int), NB - 1)
@@ -153,7 +153,7 @@ class ColumnDiagnostics:
             sel = w > 0
             pos, w = pos[sel], w[sel]
             zz = pos[:, 2] % cfg.circumference_m
-            ax = self.lens.axis_at(zz)
+            ax = self.lens.axis_at(zz) if self.lens is not None else None
             r = pos[:, :2] - (0. if ax is None else ax)
             zc = r[:, 0] + 1j * r[:, 1]
             j = np.minimum((zz / cell).astype(int), NB - 1)

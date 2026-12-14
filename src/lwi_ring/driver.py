@@ -170,6 +170,12 @@ class Config:
     # gives a lattice focused by the solenoids alone (round, Q_x = Q_y).
     lattice_periods: int = 2
     solenoid_retune: bool = False
+    # Real arcs (arcs.py; inert at None): one arc, from the end of the straight, as [[kind, length_m, k1, h, k2l], ...]
+    # with kind drift | cf (sector combined-function bend) | quad | sext (thin, length 0). The smooth arc focusing is off,
+    # the straights keep only the solenoid; dispersion and natural chromaticity come from the elements, the matched beam
+    # is loaded from the 4-D linear lattice with D delta, and a ramp needs ramp_solenoid_follow = 1 (all optics scale with
+    # the rigidity). tune/tune_x/tune_y must state the lattice's tunes (used by diagnostics only); gamma_t is not derived.
+    arc_lattice: list | None = None
     # The legacy entry-edge treatment adds the fringe kick after the step's Boris rotation, so the kick is not
     # rotated through the rest of the step: a first-order (one-step) error, ~ K ds of the focusing. True rotates
     # the kick by the Larmor angle of the part of the step inside the field (second order). Default = legacy.
@@ -489,6 +495,12 @@ class Config:
     cend_k1l: list | None = None
     cend_k1sl: list | None = None
     cend_skew_polarity: bool = True
+    # skew_trims: thin skew quadrupoles [[s_m, k1sl], ...] acting on the protons (dx' = -k y, dy' = -k x, k in 1/m, held with the
+    # rigidity like the end kicks), e.g. a global decoupling of the column ends' residual skew. linear_column_ends: the linear model
+    # (zero-current tunes, closed orbit, orbit following, collimator centre) includes the column-end kicks and the skew trims; False
+    # leaves them out of it, as before.
+    skew_trims: list | None = None
+    linear_column_ends: bool = False
 
     def cend_active(self) -> bool:
         return bool(self.cend_gap_in_m or self.cend_gap_out_m or self.cend_reset_gap_m or self.cend_taper_m
@@ -788,6 +800,9 @@ class Config:
                 raise ValueError(f"{name} must be a positive integer")
         if self.half_xy_m is not None and (not math.isfinite(self.half_xy_m) or self.half_xy_m <= 0):
             raise ValueError("half_xy_m must be positive or null (6 sigma)")
+        if self.skew_trims is not None and not all(
+                len(t) == 2 and all(math.isfinite(v) for v in t) and 0 <= t[0] < self.circumference_m for t in self.skew_trims):
+            raise ValueError("skew_trims needs [[s_m in [0, C), k1sl], ...]")
         if not 0 <= self.outside_fraction_limit <= 1e-4:
             raise ValueError("outside_fraction_limit must be between 0 and 1e-4")
         for name in ("tune_x", "tune_y"):
@@ -902,8 +917,13 @@ class Config:
                 raise ValueError("racetrack lenses belong in the straights: set lens_region=straights")
             if self.solenoid_retune and not self.solenoid_bz_t and self.straight_focus_ratio == 0:
                 raise ValueError("a straight without external focusing needs a solenoid")
-        elif self.lens_region != "ring" or self.solenoid_bz_t:
-            raise ValueError("lens_region=straights and the solenoid need a racetrack layout")
+            if self.arc_lattice is not None:
+                from .arcs import validate_arc_lattice
+                validate_arc_lattice(self.arc_lattice, la)
+                if self.solenoid_retune or self.proton_xi_x or self.proton_xi_y or self.lens_count is not None:
+                    raise ValueError("arc_lattice: no solenoid_retune, no explicit chromaticity (proton_xi_*), no lens_count")
+        elif self.lens_region != "ring" or self.solenoid_bz_t or self.arc_lattice is not None:
+            raise ValueError("lens_region=straights, the solenoid and arc_lattice need a racetrack layout")
         self.validate_stage2()
         if self.damper_kappa is not None:
             if len(self.damper_kappa) != 2 or self.damper_slots < 1 or self.steps_per_turn % self.damper_slots or self.damper_delay_turns < 0 \
@@ -1174,8 +1194,9 @@ class Racetrack:
         self.tunes = cfg.plane_tunes()
         # Larmor focusing K^2 of the solenoid, K = q B / (2 p): added to the straights when retuning.
         self.larmor = cfg.solenoid_bz_t * E / (2 * MP * C * p["gamma"] * p["beta"]) if cfg.solenoid_retune else 0.
-        self.k_arc = np.array([solve_arc_wavenumber(q, cfg.straight_focus_ratio, self.ls, self.la,
-                                                    self.periods, self.larmor**2) for q in self.tunes])
+        self.k_arc = np.zeros(2) if cfg.arc_lattice is not None else \
+            np.array([solve_arc_wavenumber(q, cfg.straight_focus_ratio, self.ls, self.la,
+                                           self.periods, self.larmor**2) for q in self.tunes])
         self.k_straight = cfg.straight_focus_ratio * self.k_arc
         self.omega_arc = p["beta"] * C * self.k_arc
         self.omega_straight = p["beta"] * C * self.k_straight
@@ -1517,6 +1538,10 @@ def initial_beams(cfg: Config, roles: tuple | None = None, seed_offset: int = 0
                        for m in range(1, 100))
     eta_charged = p["eta"] if cfg.opposing == "charged" else 0
     track = Racetrack(cfg, p) if cfg.racetrack() else None
+    arc_optics = None
+    if cfg.arc_lattice is not None:
+        from .arcs import ArcOptics
+        arc_optics = ArcOptics(cfg, p, track)
     beams, metadata = [], []
     # Non-default H- size or profile switches the force balance to the general virial.
     generic = cfg.hminus_sigma_ratio != 1 or cfg.hminus_profile != "gaussian" or cfg.injection_profile != "gaussian"
@@ -1562,7 +1587,7 @@ def initial_beams(cfg: Config, roles: tuple | None = None, seed_offset: int = 0
         if not cfg.collective:
             variance = tune**2
             lens_back = 0.
-        if track is not None:
+        if track is not None and cfg.arc_lattice is None:
             # Racetrack: arcs carry the full mean-field defocusing; the lens add-back (a ring
             # fraction f) is concentrated in the straights, C / (2 Ls) times stronger there.
             track.match(tune**2 - (variance - lens_back), lens_back * cfg.circumference_m / (track.periods * track.ls),
@@ -1607,7 +1632,13 @@ def initial_beams(cfg: Config, roles: tuple | None = None, seed_offset: int = 0
             u = np.zeros_like(pos)
             u[:, :2] = (a[:, 3:] * p["gamma"] * p["omega_r"]
                         * sigma_mom * np.sqrt(variance) / C)
-            if track is not None:
+            if arc_optics is not None:
+                # Real arcs: zero-current 4-D matched (coupled) load at each particle's z, plus the dispersion D delta.
+                X = arc_optics.load(pos[:, 2], a[:, [0, 3, 1, 4]], lon_delta)
+                pz = p["gamma"] * p["beta"] * (1 if lon_delta is None else 1 + lon_delta)
+                pos[:, 0], pos[:, 1] = X[:, 0], X[:, 2]
+                u[:, 0], u[:, 1] = X[:, 1] * pz, X[:, 3] * pz
+            elif track is not None:
                 # Matched to the local Twiss of the depressed racetrack lattice at each particle's z.
                 for plane in (0, 1):
                     beta_z, alpha_z = track.twiss(pos[:, 2], plane)
@@ -1656,6 +1687,8 @@ def initial_beams(cfg: Config, roles: tuple | None = None, seed_offset: int = 0
                                      float(pos[:, 1].mean()), float(z_local.mean())]))
     if track is not None:
         p["racetrack_match"] = track.describe()
+        if arc_optics is not None:
+            p["arc_optics"] = arc_optics.describe()
     return beams, metadata, p
 
 
@@ -2059,7 +2092,10 @@ class ElectronLens:
                 track = Racetrack(cfg, p) if cfg.racetrack() else None
                 errors = LatticeErrors(cfg, p) if cfg.errors_enabled() else None
                 self.orbit = LinearLattice(cfg, p, track, errors).closed_orbit()
-            if cfg.column_sigma_follow and cfg.racetrack() and "racetrack_match" in p:
+            if cfg.column_sigma_follow and cfg.arc_lattice is not None:
+                from .arcs import ArcOptics
+                self.sigma_track = ArcOptics(cfg, p, Racetrack(cfg, p))
+            elif cfg.column_sigma_follow and cfg.racetrack() and "racetrack_match" in p:
                 match = p["racetrack_match"]
                 self.sigma_track = Racetrack(cfg, p, np.asarray(match["match_dq2_arc_straight"]))
             if cfg.column_centroid_drift:
@@ -2257,14 +2293,20 @@ class ElectronLens:
         return result
 
 
+def column_end_kicks(cfg: Config) -> bool:
+    """True when ColumnEnds has kicks to apply (end dipoles or quadrupoles, or skew trims)."""
+    return bool((cfg.cend_active() and (cfg.cend_kick_rms_rad or cfg.cend_k1l is not None or cfg.cend_k1sl is not None))
+                or cfg.skew_trims)
+
+
 class ColumnEnds:
     """Residual thin kicks at the electron-region boundaries (column ends option, Config.cend_*): a seeded dipole (x, y) per end and
-    optional normal / skew quadrupoles [gun end, collector end]. Applied like LatticeErrors (crossing in the step path, position
-    correction to the true crossing point), protons only."""
+    optional normal / skew quadrupoles [gun end, collector end], plus the skew trims (Config.skew_trims, kind 2). Applied like
+    LatticeErrors (crossing in the step path, position correction to the true crossing point), protons only."""
 
     def __init__(self, cfg: Config, p: dict):
         self.cfg = cfg
-        r = electron_regions(cfg)
+        r = electron_regions(cfg) if cfg.cend_active() else np.zeros((0, 3))
         loc = np.concatenate([r[:, 0], r[:, 1]])
         kind = np.concatenate([np.zeros(len(r), int), np.ones(len(r), int)])           # 0 gun end, 1 collector end
         cellj = np.concatenate([r[:, 2], r[:, 2]]).astype(int)
@@ -2277,10 +2319,35 @@ class ColumnEnds:
         ks = np.asarray(cfg.cend_k1sl if cfg.cend_k1sl is not None else [0., 0.], float)
         self.k1 = k1[self.kind]
         self.ks = ks[self.kind] * (pol if cfg.cend_skew_polarity else 1.0)
+        if cfg.skew_trims:
+            # one kick per element and step: the step path picks the last element below its end, so elements must be a step apart
+            t = np.asarray(cfg.skew_trims, float)
+            loc = np.concatenate([self.location, t[:, 0]])
+            order = np.argsort(loc, kind="stable")
+            self.location = loc[order]
+            self.kind = np.concatenate([self.kind, np.full(len(t), 2)])[order]
+            self.cellj = np.concatenate([self.cellj, np.full(len(t), -1)])[order]
+            self.theta = np.concatenate([self.theta, np.zeros((len(t), 2))])[order]
+            self.k1 = np.concatenate([self.k1, np.zeros(len(t))])[order]
+            self.ks = np.concatenate([self.ks, t[:, 1]])[order]
+            gaps = np.diff(np.concatenate([self.location, self.location[:1] + cfg.circumference_m]))
+            if np.any(gaps <= cfg.circumference_m / cfg.steps_per_turn):
+                raise ValueError("skew_trims: every trim must be more than one step from the column ends and the other trims")
+
+    def thin_matrices(self) -> list:
+        """(s, 5x5 affine matrix on (x, x', y, y', 1)) of every element, for the linear model."""
+        out = []
+        for s, th, k1, ks in zip(self.location, self.theta, self.k1, self.ks):
+            m = np.eye(5)
+            m[1, 0], m[1, 2], m[1, 4] = -k1, -ks, th[0]
+            m[3, 2], m[3, 0], m[3, 4] = k1, -ks, th[1]
+            out.append((float(s), m))
+        return out
 
     def describe(self) -> dict:
         return dict(count=len(self.location), kick_rms_rad=self.cfg.cend_kick_rms_rad, seed=self.cfg.cend_seed,
-                    k1l=self.cfg.cend_k1l, k1sl=self.cfg.cend_k1sl, location_m=self.location.tolist(), dipole_rad=self.theta.tolist())
+                    k1l=self.cfg.cend_k1l, k1sl=self.cfg.cend_k1sl, skew_trims=self.cfg.skew_trims,
+                    linear_column_ends=self.cfg.linear_column_ends, location_m=self.location.tolist(), dipole_rad=self.theta.tolist())
 
     def kicks(self, beams: list[Species], meta: list[dict], dt: float) -> list:
         result = []
@@ -2632,8 +2699,14 @@ def current_limit(cfg: Config, p: dict, collective_d: np.ndarray, population: fl
         status_xy=["finite_frozen_profile_estimate" if d > 1e-8 else "no_downward_limit_resolved" for d in collective_d])
 
 
-def drift_beam(s: Species, role: str, h: float, lon, track) -> None:
-    """One half-drift of a beam: with longitudinal slip for protons, with the solenoid edge kicks if they live in the drift."""
+def drift_beam(s: Species, role: str, h: float, lon, track, arcs=None) -> None:
+    """One half-drift of a beam: with longitudinal slip for protons, with the solenoid edge kicks if they live in the drift,
+    and the exact transport through the real arcs' magnets (arcs)."""
+    if arcs is not None and role == "proton":
+        x0, u0, z0 = s.position_m[:, :2].copy(), s.momentum_mc.copy(), s.position_m[:, 2].copy()
+        drift_beam(s, role, h, lon, track)
+        arcs.transport(s, x0, u0, z0)
+        return
     if track is not None and track.edge_in_drift and role != "electron":
         track.edge_drift(s, h, lon if (lon and role == "proton") else None)
     elif lon and role == "proton":
@@ -2664,8 +2737,15 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
     backend = solver.backend if solver else backend_for(cfg.backend, cfg.precision)
     lens = ElectronLens(cfg, p) if cfg.lens_enabled() and cfg.column_electrons == "rigid" else None
     errors = LatticeErrors(cfg, p) if cfg.errors_enabled() else None
-    cends = ColumnEnds(cfg, p) if cfg.cend_active() and (cfg.cend_kick_rms_rad or cfg.cend_k1l is not None or cfg.cend_k1sl is not None) else None
+    cends = ColumnEnds(cfg, p) if column_end_kicks(cfg) else None
     track = Racetrack(cfg, p) if cfg.racetrack() else None
+    arcs = None
+    if cfg.arc_lattice is not None:
+        from .arcs import ArcElements
+        arcs = ArcElements(cfg, p, track)
+        if not cfg.solenoid_edge_in_drift:
+            raise ValueError("arc_lattice needs solenoid_edge_in_drift (the arc transport lives in the half-drifts)")
+        arcs.check_step(0.5 * cfg.circumference_m / cfg.steps_per_turn * 1.01)
     orbit_ref, damper = None, None
     if cfg.damper_kappa is not None or cfg.diag_bins:
         from .lattice_linear import LinearLattice
@@ -2711,6 +2791,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         python=sys.executable, command=sys.argv, radiation_reaction="off: diagnostic control",
         **(dict(lattice_errors=errors.describe()) if errors else {}),
         **(dict(column_ends=cends.describe()) if cends else {}),
+        **(dict(arcs=arcs.describe()) if arcs else {}),
         **(dict(column_end_regions=electron_regions(cfg).tolist()) if cfg.cend_active() else {}),
         **(dict(racetrack=p.get("racetrack_match") or track.describe()) if track else {}),
         **(dict(longitudinal=lon.describe()) if lon else {}),
@@ -2799,6 +2880,8 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         tick = time.monotonic()
         if ramp:
             dt = ramp.begin_step(protons)
+            if arcs is not None:
+                arcs.set_reference(ramp.gamma, ramp.beta)
             t_mid, t_end = ramp.t_mid(), ramp.t + dt
             if wfb and cfg.ramp_wfb_gains == "follow":
                 wfb.set_ramp(ramp.beta, ramp.gamma, ramp.sigma_scale)
@@ -2808,7 +2891,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
             t_mid, t_end = (step-0.5)*dt, step*dt
         for s, info in zip(beams, meta):
             before = s.position_m.copy() if coll and info["role"] != "electron" else None
-            drift_beam(s, info["role"], 0.5 * dt, lon, track)
+            drift_beam(s, info["role"], 0.5 * dt, lon, track, arcs)
             if before is not None:
                 coll.process(s, before, step, "midpoint", partners.get(s.name, []))
             s.position_m[:,2] %= cfg.circumference_m
@@ -2859,6 +2942,9 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         if cends is not None:
             end_du = cends.kicks(beams, meta, dt)
             error_du = [e if c is None else (c if e is None else (e[0] + c[0], e[1] + c[1])) for e, c in zip(error_du, end_du)]
+        if arcs is not None:
+            arc_du = arcs.kicks(beams, meta, dt)
+            error_du = [e if c is None else (c if e is None else (e[0] + c[0], e[1] + c[1])) for e, c in zip(error_du, arc_du)]
         for u, du in zip(updated, error_du):
             if du is not None:
                 u[:,:2] += du[0]
@@ -2899,7 +2985,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
             if sols[i] is not None:
                 s.position_m[:,:2] += sols[i][2]
             before = s.position_m.copy() if coll and meta[i]["role"] != "electron" else None
-            drift_beam(s, meta[i]["role"], 0.5 * dt, lon, track)
+            drift_beam(s, meta[i]["role"], 0.5 * dt, lon, track, arcs)
             if before is not None:
                 coll.process(s, before, step, "end", partners.get(s.name, []))
             s.position_m[:,2] %= cfg.circumference_m
