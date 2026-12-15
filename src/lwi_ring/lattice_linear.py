@@ -71,7 +71,7 @@ class LinearLattice:
                     self.sections.append((b, start + track.ls + track.la, track.k_arc[0]**2, track.k_arc[1]**2, 0.))
                 else:
                     z = b
-                    for kind, length, k1, h, _ in arc:
+                    for kind, length, k1, h, *_ in arc:
                         length, k1, h = float(length), float(k1), float(h)
                         if length > 0:
                             self.sections.append((z, z + length, h * h + k1, -k1, 0., h) if kind != "drift" else (z, z + length, 0., 0., 0., 0.))

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 (2026-12-15)
+
+Real arcs and coupling correction (all inert at their defaults; existing results unchanged bit for bit):
+
+- `arc_lattice`: combined-function bends, quadrupoles and thin (optionally rolled) sextupoles in every arc of a periodic solenoid
+  lattice (`arcs.py`). Exact linear transport through the magnets inside the half-drifts (chromatic p0/p scaling, dispersion drive,
+  |p| conserved), sextupole kicks at their own positions, 4-D matched loading with the dispersion; ramps with the solenoids following
+  the rigidity.
+- `LinearLattice`: arc sections and the dispersion drive (`delta` argument).
+- `skew_trims` and `linear_column_ends`: thin skew-quadrupole trims against the column-end coupling, and the column-end kicks in the
+  linear model.
+- `studyrun` runs lattice-only cases (no electron columns).
+
+Validation on the Mac: the fast test suite passes; tracked tunes, chromaticity and one-turn maps agree with an independent optics
+code (tunes to 10^-7, determinant 1 to 10^-7).
+
 ## 0.4.2 (2026-12-01)
 
 Recirculator for the stored electron beam (options `recirc_*`, all inert at their defaults):

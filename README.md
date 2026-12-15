@@ -119,12 +119,34 @@ The gun and collector ends of each column (`cend_*`): electron-free gaps and tap
 `cend_seed`), the linear normal and skew quadrupoles of the ends (`cend_k1l`, `cend_k1sl`, `cend_skew_polarity`) and the arm
 geometry (`cend_arms`). `dyn_electron_bore_m` sets the transverse wall for the dynamic electrons.
 
+The skew quadrupoles of the column ends couple the two planes and split the eigen-tunes. `skew_trims` adds thin skew-quadrupole trims
+at given ring positions (`[[s_m, k1sl], ...]`) to cancel that coupling, and `linear_column_ends` includes the column-end kicks and the
+trims in the linear model (zero-current tunes, closed orbit, orbit following, collimator centre).
+
 ### Collimation
 
 Two-stage collimation (`collimation.py`; inert unless `coll_elements` or `coll_arc_aperture_m` is set): thin round elements at given
 ring positions, primaries with multiple scattering, energy loss and nuclear absorption at `coll_physics_energy_mev`, black
 secondaries, an arc aperture `coll_arc_aperture_m`, and per-element and per-metre loss records (`coll_loss_bin_m`, `coll_centre`,
 `coll_seed`).
+
+### Real arcs
+
+By default the arcs are smooth round focusing, with chromaticity as an explicit term (`proton_xi_*`). `arc_lattice` replaces them
+with real magnets in every arc of a periodic solenoid lattice (`lwi_ring.arcs`): a list `[[kind, length_m, k1, h, k2l(, roll)], ...]`
+for one arc, from the end of the straight, with kind `drift`, `cf` (sector combined-function bend, curvature `h`, gradient `k1`),
+`quad` or `sext` (thin, length 0, integrated `k2l`, an optional roll angle in radians whose sign follows the solenoid polarity of the
+cell). Strengths are for the reference rigidity and follow it during a ramp.
+
+- Protons crossing a magnet are carried by the exact linear map of each section inside the half-drifts, with the momentum scaling
+  p0/p (natural chromaticity) and the dispersion drive h δ; sextupoles kick at their own position, in order with the magnets. |p| is
+  conserved. A half-step must not reach from a solenoid edge into a magnet (checked at start-up).
+- The matched beam is loaded from the 4-D linear lattice (`ArcOptics`) with the dispersion D δ added; `LinearLattice` carries the
+  arc sections and the dispersion drive.
+- The lab frame stays straight, so the path-length effect of the bends enters only through `gamma_t`; set it to the lattice value
+  (`ArcOptics.gamma_t`).
+- Requires `solenoid_edge_in_drift`, no `solenoid_retune` and no explicit chromaticity; a ramp needs `ramp_solenoid_follow = 1`.
+- Checked against independent optics: tunes to 10^-7, chromaticity per fixed time to 10^-2, one-turn map determinant 1 to 10^-7.
 
 ### Ramps
 
@@ -148,6 +170,7 @@ kinetic energy (solenoid field times the rigidity ratio, population times β²γ
 | painted injection | `injection_profile` (gaussian, truncated_gaussian, waterbag, painted), `injection_painted_p`, `injection_cut`, `injection_edge_m`, `injection_paint_turns`, `injection_paint_amax_sigma`, `injection_paint_sigma_ratio`, `injection_paint_phase_deg` |
 | lattice errors and trim quadrupoles | `error_superperiods`, `error_count`, `error_dk_rms`, `error_dipole_rms_rad`, `error_seed`, `error_trim_dk` |
 | lattice, longitudinal dynamics, Landau-damping detuning | `straight_length_m`, `arc_length_m`, `lattice_periods`, `solenoid_*`; `gamma_t`, `rf_*`; `proton_a_*`, `proton_xi_*`, `proton_delta_rms` |
+| real arcs, coupling correction | `arc_lattice`; `skew_trims`, `linear_column_ends` |
 
 ## Outputs and diagnostics
 
