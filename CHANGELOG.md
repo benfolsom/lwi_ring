@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Runner diagnostics (`studyrun`; the tracking is unchanged):
+
+- Fix: in a ramp with `ramp_solenoid_follow`, the canonical momenta of the per-turn emittances used the injection solenoid field
+  instead of the present one. The 4-D emittance det(Sigma)^(1/4), and so `--stop-growth`, was not affected (the error is a linear
+  map of unit determinant); the projected canonical and eigen-emittances were.
+- With real arcs, the per-turn rows also give the betatron part of the emittances (linear dispersion D delta removed per particle)
+  and the mean and rms momentum deviation.
+- `--dump-every=N`: proton coordinates at turn 0 and every N turns (`NAME/dumps/`).
+
 ## 0.5.0 (2026-12-15)
 
 Real arcs and coupling correction (all inert at their defaults; existing results unchanged bit for bit):

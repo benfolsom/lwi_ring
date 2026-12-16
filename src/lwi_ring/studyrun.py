@@ -1,6 +1,7 @@
 """Runner: one driver.run case with m = 0 / m = 2 column diagnostics, optional early stop and profile-shape diagnostic.
 
-usage: lwi-ring-run CONFIG.json NAME [key=value ...] [--diag-every=N] [--stop-growth=X] [--shape] [--no-diag]  -> $LWI_RING_OUT/NAME
+usage: lwi-ring-run CONFIG.json NAME [key=value ...] [--diag-every=N] [--stop-growth=X] [--shape] [--dump-every=N] [--no-diag]
+       -> $LWI_RING_OUT/NAME
 Takes the solver lock of the output root (BlockingIOError at once if held); an existing NAME is replaced. Diagnostics are written to
 NAME/m2diag.jsonl, one row per turn (none with --no-diag):
   * every N field solves (default 4) the protons (and alive electrons) are binned by column (lattice_periods) and by position in the cell
@@ -9,9 +10,13 @@ NAME/m2diag.jsonl, one row per turn (none with --no-diag):
     accumulated over the turn, the mean V, the mean |Q|/V (ellipticity, with its sampling-noise floor 1/sqrt(n) for reference), and the
     cross terms Q_e conj(Q_p);
   * at the end of each turn the protons' weighted rms, projected emittances and the 4-D rms emittance det(Sigma)^(1/4) of
-    (x, Px, y, Py) with canonical momenta P = u + (e B_z / 2 m c) (-y, x) about the machine axis (invariant through the solenoids);
+    (x, Px, y, Py) with canonical momenta P = u + (e B_z / 2 m c) (-y, x) about the machine axis (invariant through the solenoids),
+    B_z the present solenoid field (ramp_solenoid_follow); with real arcs (arc_lattice) also the betatron part, the same quantities
+    after removing the linear dispersion D delta of each particle (ArcOptics, delta from |u| and the reference momentum), and the
+    mean and rms delta;
   * --shape: "shape", per column and species, the weighted mean over the 7 in-column bins of <r^4>/<r^2>^2
     about the bin centroid (flat-top 1.33, painted p = -0.5 1.43, Gaussian 2; hollow below 1.33);
+  * --dump-every=N: the proton coordinates (position_m, momentum_mc, population) at turn 0 and every N turns, NAME/dumps/tNNNNN.npz;
   * --stop-growth=X: the run ends after the first turn whose 4-D canonical emittance exceeds (1 + X) times its
     initial value (records up to that turn kept; NAME/stop.json written; status "stopped").
 The driver itself is unchanged by the diagnostics (they only read the particles). The wall-feedback record NAME/wallfb.jsonl is written by
@@ -39,11 +44,20 @@ class ColumnDiagnostics:
 
     NS = 8
 
-    def __init__(self, cfg: rd.Config, path: Path, every: int = 4, shape: bool = False, stop_growth: float | None = None):
+    def __init__(self, cfg: rd.Config, path: Path, every: int = 4, shape: bool = False, stop_growth: float | None = None,
+                 dump_every: int | None = None):
         self.cfg, self.path, self.every, self.shape, self.stop_growth = cfg, Path(path), every, shape, stop_growth
+        self.dump_every = dump_every
         p = rd.physics(cfg)
         self.lens = rd.ElectronLens(cfg, p) if cfg.lens_enabled() else None      # None: a lattice-only run (no columns)
         self.track = rd.Racetrack(cfg, p) if cfg.racetrack() else None
+        # ramp: the solenoid field is B0 [(1 - w) + w (beta gamma)/(beta gamma)_0] (ramp.py); the canonical momenta need the present field
+        self.bg0 = p["gamma"] * p["beta"]
+        self.follow = cfg.ramp_solenoid_follow if cfg.ramp_final_energy_mev is not None else 0.0
+        self.arc_optics = None
+        if cfg.arc_lattice is not None and self.track is not None:
+            from .arcs import ArcOptics
+            self.arc_optics = ArcOptics(cfg, p, self.track)
         self.NB = cfg.lattice_periods
         self.cell = cfg.circumference_m / self.NB
         self.calls = 0
@@ -115,18 +129,9 @@ class ColumnDiagnostics:
         return d
 
     # ---- per-turn quantities --------------------------------------------------------------------------
-    def emittance4(self, beams):
-        cfg, track = self.cfg, self.track
-        group = [s for s in beams if not s.name.startswith("electron")]
-        pos = np.concatenate([s.position_m for s in group]); u = np.concatenate([s.momentum_mc for s in group])
-        w = np.concatenate([s.population for s in group])
-        sel = w > 0; pos, u, w = pos[sel], u[sel], w[sel]
-        zz = pos[:, 2] % cfg.circumference_m
-        if track is not None and cfg.solenoid_bz_t:
-            bz = cfg.solenoid_bz_t * (track.overlaps(zz, np.ones_like(zz), 1.0) * track.sign).sum(axis=1)
-        else:
-            bz = np.zeros_like(zz)
-        a = E * bz / (2 * MP * C)
+    @staticmethod
+    def _emittances(pos, u, w, a):
+        """4-D, projected canonical and eigen-emittances of (x, Px, y, Py), P = u + a (-y, x)."""
         X = np.column_stack([pos[:, 0], u[:, 0] - a * pos[:, 1], pos[:, 1], u[:, 1] + a * pos[:, 0]])
         m = np.average(X, axis=0, weights=w); Xc = X - m
         S = (Xc * w[:, None]).T @ Xc / w.sum()
@@ -134,11 +139,49 @@ class ColumnDiagnostics:
         # eigen-emittances of the 4-D sigma matrix (|imag eigenvalues of J S|)
         J = np.kron(np.eye(2), np.array([[0, 1], [-1, 0]]))
         ev = np.sort(np.abs(np.linalg.eigvals(J @ S).imag))[::2]
+        return float(max(np.linalg.det(S), 0) ** 0.25), [float(ex), float(ey)], ev.tolist()
+
+    def emittance4(self, beams, gamma: float | None = None):
+        cfg, track = self.cfg, self.track
+        group = [s for s in beams if not s.name.startswith("electron")]
+        pos = np.concatenate([s.position_m for s in group]); u = np.concatenate([s.momentum_mc for s in group])
+        w = np.concatenate([s.population for s in group])
+        sel = w > 0; pos, u, w = pos[sel], u[sel], w[sel]
+        zz = pos[:, 2] % cfg.circumference_m
+        bg = self.bg0 if gamma is None else float(np.sqrt(gamma**2 - 1))
+        if track is not None and cfg.solenoid_bz_t:
+            scale = (1 - self.follow) + self.follow * bg / self.bg0
+            bz = cfg.solenoid_bz_t * scale * (track.overlaps(zz, np.ones_like(zz), 1.0) * track.sign).sum(axis=1)
+        else:
+            bz = np.zeros_like(zz)
+        a = E * bz / (2 * MP * C)
+        e4, exy, ev = self._emittances(pos, u, w, a)
         rr = pos[:, :2] - np.average(pos[:, :2], axis=0, weights=w)
-        return dict(emit4d_m=float(max(np.linalg.det(S), 0) ** 0.25), emit_canon_xy_m=[float(ex), float(ey)], eigen_emit_m=ev.tolist(),
-                    rms_xy_m=np.sqrt(np.average(rr**2, axis=0, weights=w)).tolist(),
-                    alive_fraction=float(w.size / sum(len(s.population) for s in group)),
-                    r4_over_r2sq=float(np.average(np.sum(rr**2, 1)**2, weights=w) / np.average(np.sum(rr**2, 1), weights=w)**2))
+        row = dict(emit4d_m=e4, emit_canon_xy_m=exy, eigen_emit_m=ev,
+                   rms_xy_m=np.sqrt(np.average(rr**2, axis=0, weights=w)).tolist(),
+                   alive_fraction=float(w.size / sum(len(s.population) for s in group)),
+                   r4_over_r2sq=float(np.average(np.sum(rr**2, 1)**2, weights=w) / np.average(np.sum(rr**2, 1), weights=w)**2))
+        if self.arc_optics is not None:
+            # betatron part: remove the linear dispersion D delta (x, x', y, y') at each particle's z, delta from |u| and the reference
+            delta = np.linalg.norm(u, axis=1) / bg - 1
+            D = self.arc_optics._interp(zz, self.arc_optics.D) * delta[:, None]
+            pb, ub = pos.copy(), u.copy()
+            pb[:, 0] -= D[:, 0]; pb[:, 1] -= D[:, 2]
+            ub[:, 0] -= D[:, 1] * u[:, 2]; ub[:, 1] -= D[:, 3] * u[:, 2]
+            e4b, exyb, evb = self._emittances(pb, ub, w, a)
+            dm = np.average(delta, weights=w)
+            row.update(emit4d_betatron_m=e4b, emit_canon_xy_betatron_m=exyb, eigen_emit_betatron_m=evb,
+                       delta_mean=float(dm), delta_rms=float(np.sqrt(np.average((delta - dm)**2, weights=w))))
+        return row
+
+    def dump(self, beams, turn: int) -> None:
+        if not self.dump_every or turn % self.dump_every:
+            return
+        group = [s for s in beams if not s.name.startswith("electron")]
+        d = self.path.parent / "dumps"; d.mkdir(exist_ok=True)
+        np.savez(d / f"t{turn:05d}.npz", position_m=np.concatenate([s.position_m for s in group]),
+                 momentum_mc=np.concatenate([s.momentum_mc for s in group]),
+                 population=np.concatenate([s.population for s in group]))
 
     def shape4(self, beams):
         cfg, NB, NS, cell = self.cfg, self.NB, self.NS, self.cell
@@ -175,12 +218,15 @@ class ColumnDiagnostics:
 
     def setup_hook(self, beams, meta, pp):
         row = dict(turn=0, **self.emittance4(beams))
+        self.dump(beams, 0)
         self.E4.append(row["emit4d_m"])
         with self.path.open("w") as f:
             f.write(json.dumps(row) + "\n")
 
     def turn_hook(self, step, beams, lon):
-        row = dict(turn=step // self.cfg.steps_per_turn, **self.emittance4(beams), bins=self.row())
+        turn = step // self.cfg.steps_per_turn
+        row = dict(turn=turn, **self.emittance4(beams, getattr(lon, "gamma", None)), bins=self.row())
+        self.dump(beams, turn)
         if self.shape:
             row["shape"] = self.shape4(beams)
         with self.path.open("a") as f:
@@ -192,7 +238,7 @@ class ColumnDiagnostics:
 
 
 def run_case(cfg: rd.Config, out: Path, diagnostics: bool = True, every: int = 4, shape: bool = False,
-             stop_growth: float | None = None) -> dict:
+             stop_growth: float | None = None, dump_every: int | None = None) -> dict:
     """One driver.run case with the m = 0 / m = 2 column diagnostics; returns the runner's status dict (complete / stopped / aborted)."""
     out = Path(out)
     if not diagnostics:
@@ -201,7 +247,7 @@ def run_case(cfg: rd.Config, out: Path, diagnostics: bool = True, every: int = 4
             return {k: summary.get(k) for k in ("status", "executed_steps", "elapsed_s")}
         except ValueError as err:          # e.g. the beam left the free-space grid: the record up to the abort is the result
             return dict(status="aborted", reason=str(err))
-    diag = ColumnDiagnostics(cfg, out / "m2diag.jsonl", every, shape, stop_growth)
+    diag = ColumnDiagnostics(cfg, out / "m2diag.jsonl", every, shape, stop_growth, dump_every)
     original = rd.RingFields.fields
 
     def fields(self, beams, meta, lab_time, measure_core=False):
@@ -221,8 +267,11 @@ def run_case(cfg: rd.Config, out: Path, diagnostics: bool = True, every: int = 4
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     args = [a for a in argv if not a.startswith("--")]
-    every, stop_growth, shape, diagnostics = 4, None, False, True
+    every, stop_growth, shape, diagnostics, dump_every = 4, None, False, True, None
     for a in argv:
+        if a.startswith("--dump-every="):
+            dump_every = int(a.split("=", 1)[1])
+            continue
         if a.startswith("--diag-every="):
             every = int(a.split("=", 1)[1])
         elif a.startswith("--stop-growth="):
@@ -246,7 +295,7 @@ def main(argv: list[str] | None = None) -> None:
     with rd.solver_lock(1):
         if out.exists():
             shutil.rmtree(out)
-        print(json.dumps(run_case(cfg, out, diagnostics, every, shape, stop_growth)))
+        print(json.dumps(run_case(cfg, out, diagnostics, every, shape, stop_growth, dump_every)))
 
 
 if __name__ == "__main__":
