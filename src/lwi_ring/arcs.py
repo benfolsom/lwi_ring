@@ -7,6 +7,9 @@ Config.arc_lattice describes one arc, from the end of the straight, as [[kind, l
     "sext"   thin (length 0): dx' = -(p0/p) k2l (x^2 - y^2)/2, dy' = (p0/p) k2l x y; an optional sixth entry rolls it by an
              angle (rad) about the axis, with the sign of the cell's solenoid polarity (so it follows the Larmor rotation of
              the dispersion in alternating cells).
+Config.arc_lattice_cells ([[cell index, arc], ...], default None) replaces the arc of the given cells (cell j: the arc after
+straight j), e.g. for dispersion suppressors; each arc must still fill arc_length_m. The bending is not checked against 2 pi
+(the lab frame stays straight, see below), and gamma_t must be updated to the new lattice.
 Strengths are for the reference rigidity and follow it during a ramp (with the solenoid field following too, the optics
 are the same at every energy). The lab frame stays straight (z along the orbit): the bend enters only through its
 focusing h^2 and the dispersion drive h delta, so the momentum compaction is not produced by the tracking; the
@@ -23,6 +26,26 @@ from numba import njit, prange
 from scipy.constants import c as _C, elementary_charge as _E, proton_mass as _MP
 
 KINDS = ("drift", "cf", "quad", "sext")
+
+
+def arcs_by_cell(cfg) -> list:
+    """The arc element list of each cell: Config.arc_lattice, with the Config.arc_lattice_cells replacements."""
+    arcs = [cfg.arc_lattice] * cfg.lattice_periods
+    for j, arc in (getattr(cfg, "arc_lattice_cells", None) or []):
+        arcs[int(j)] = arc
+    return arcs
+
+
+def validate_arc_cells(cells, periods: int, arc_length: float) -> None:
+    if not isinstance(cells, (list, tuple)) or not cells:
+        raise ValueError("arc_lattice_cells must be a non-empty list of [cell index, arc]")
+    seen = set()
+    for item in cells:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or isinstance(item[0], bool) or not isinstance(item[0], int) \
+                or not 0 <= item[0] < periods or item[0] in seen:
+            raise ValueError(f"arc_lattice_cells: entries are [cell index in 0..{periods - 1}, arc], each cell once")
+        seen.add(item[0])
+        validate_arc_lattice(item[1], arc_length)
 
 
 def validate_arc_lattice(elements, arc_length: float) -> None:
@@ -105,9 +128,9 @@ def _transport_kernel(sec, bg, span, x0, u0, z0, position, momentum):
 def _layout(cfg, track):
     """Thick elements (lo, hi, kx2, ky2, h) and thin sextupoles (z, k2l, roll) over the whole ring, sorted."""
     thick, thin = [], []
-    for start, sign in zip(track.starts, track.sign):
+    for start, sign, arc in zip(track.starts, track.sign, arcs_by_cell(cfg)):
         z = start + track.ls
-        for e in cfg.arc_lattice:
+        for e in arc:
             kind, length, k1, h, k2l = e[:5]
             length, k1, h, k2l = float(length), float(k1), float(h), float(k2l)
             if kind == "sext":
@@ -135,9 +158,10 @@ class ArcElements:
         self.length = cfg.circumference_m
         # sections (lo, hi, kx2, ky2, h, k2l, roll): thick elements and drifts, and the thin sextupoles as zero-length rows
         sections = []
-        for start, sign in zip(track.starts, track.sign):
+        arcs = arcs_by_cell(cfg)
+        for start, sign, arc in zip(track.starts, track.sign, arcs):
             z = start + track.ls
-            for e in cfg.arc_lattice:
+            for e in arc:
                 kind, length, k1, h, k2l = e[0], float(e[1]), float(e[2]), float(e[3]), float(e[4])
                 if kind == "sext":
                     sections.append((z, z, 0.0, 0.0, 0.0, k2l, sign * float(e[5]) if len(e) > 5 else 0.0))
@@ -151,18 +175,21 @@ class ArcElements:
         self.sec = tiles[np.argsort(tiles[:, 0], kind="stable")]
         lengths = sec[:, 1] - sec[:, 0]
         self.min_sec = float(np.min(lengths[lengths > 0]))
-        self.n_thin_max = int(np.sum(lengths == 0)) // max(1, len(track.starts))
-        thick_lengths = [float(e[1]) for e in cfg.arc_lattice if e[0] in ("cf", "quad")]
-        lead, trail = 0.0, 0.0
-        for e in cfg.arc_lattice:
-            if e[0] in ("cf", "quad"):
-                break
-            lead += float(e[1])
-        for e in reversed(cfg.arc_lattice):
-            if e[0] in ("cf", "quad"):
-                break
-            trail += float(e[1])
-        self.edge_clearance = min(lead, trail) if thick_lengths else math.inf
+        self.n_thin_max = max(sum(1 for e in arc if e[0] == "sext") for arc in arcs)
+        self.edge_clearance = math.inf
+        for arc in arcs:
+            if not any(e[0] in ("cf", "quad") for e in arc):
+                continue
+            lead, trail = 0.0, 0.0
+            for e in arc:
+                if e[0] in ("cf", "quad"):
+                    break
+                lead += float(e[1])
+            for e in reversed(arc):
+                if e[0] in ("cf", "quad"):
+                    break
+                trail += float(e[1])
+            self.edge_clearance = min(self.edge_clearance, lead, trail)
         thick, thin = _layout(cfg, track)
         shifts = (-self.length, 0.0, self.length)
         th = np.concatenate([thick + np.array([s, s, 0, 0, 0]) for s in shifts]) if len(thick) else thick
@@ -197,7 +224,8 @@ class ArcElements:
         return [None] * len(beams)
 
     def describe(self) -> dict:
-        return dict(arc_lattice=self.cfg.arc_lattice, thick_elements=int(len(self.thick) // 3),
+        return dict(arc_lattice=self.cfg.arc_lattice, arc_lattice_cells=getattr(self.cfg, "arc_lattice_cells", None),
+                    thick_elements=int(len(self.thick) // 3),
                     sextupoles=int(len(self.thin) // 3))
 
 

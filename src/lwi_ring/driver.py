@@ -180,6 +180,7 @@ class Config:
     # is loaded from the 4-D linear lattice with D delta, and a ramp needs ramp_solenoid_follow = 1 (all optics scale with
     # the rigidity). tune/tune_x/tune_y must state the lattice's tunes (used by diagnostics only); gamma_t is not derived.
     arc_lattice: list | None = None
+    arc_lattice_cells: list | None = None     # [[cell index, arc], ...]: other arcs in these cells (arcs.arcs_by_cell)
     # The legacy entry-edge treatment adds the fringe kick after the step's Boris rotation, so the kick is not
     # rotated through the rest of the step: a first-order (one-step) error, ~ K ds of the focusing. True rotates
     # the kick by the Larmor angle of the part of the step inside the field (second order). Default = legacy.
@@ -935,10 +936,15 @@ class Config:
             if self.arc_lattice is not None:
                 from .arcs import validate_arc_lattice
                 validate_arc_lattice(self.arc_lattice, la)
+                if self.arc_lattice_cells is not None:
+                    from .arcs import validate_arc_cells
+                    validate_arc_cells(self.arc_lattice_cells, self.lattice_periods, la)
                 if self.solenoid_retune or self.proton_xi_x or self.proton_xi_y or self.lens_count is not None:
                     raise ValueError("arc_lattice: no solenoid_retune, no explicit chromaticity (proton_xi_*), no lens_count")
         elif self.lens_region != "ring" or self.solenoid_bz_t or self.arc_lattice is not None:
             raise ValueError("lens_region=straights, the solenoid and arc_lattice need a racetrack layout")
+        if self.arc_lattice_cells is not None and self.arc_lattice is None:
+            raise ValueError("arc_lattice_cells replaces arcs of arc_lattice: set arc_lattice")
         self.validate_stage2()
         if self.damper_kappa is not None:
             if len(self.damper_kappa) != 2 or self.damper_slots < 1 or self.steps_per_turn % self.damper_slots or self.damper_delay_turns < 0 \

@@ -54,7 +54,11 @@ class LinearLattice:
         # sections: (z0, z1, kx2, ky2, K), with real arcs (z0, z1, kx2, ky2, 0, h): x'' gains the drive h delta
         self.sections: list[tuple] = []
         self.delta = delta
-        arc = getattr(cfg, "arc_lattice", None)
+        if getattr(cfg, "arc_lattice", None) is not None:
+            from .arcs import arcs_by_cell
+            arcs = arcs_by_cell(cfg)
+        else:
+            arcs = None
         # thin elements at a position: (z, 5x5 matrix)
         self.thin: list[tuple] = []
         brho = p["gamma"] * p["beta"] * MP * C / E_CHARGE           # B rho (T m)
@@ -67,11 +71,11 @@ class LinearLattice:
                 ksol = track.sign[j] * kk
                 a, b = start, start + track.ls
                 self.sections.append((a, b, track.k_straight[0]**2, track.k_straight[1]**2, ksol))
-                if arc is None:
+                if arcs is None:
                     self.sections.append((b, start + track.ls + track.la, track.k_arc[0]**2, track.k_arc[1]**2, 0.))
                 else:
                     z = b
-                    for kind, length, k1, h, *_ in arc:
+                    for kind, length, k1, h, *_ in arcs[j]:
                         length, k1, h = float(length), float(k1), float(h)
                         if length > 0:
                             self.sections.append((z, z + length, h * h + k1, -k1, 0., h) if kind != "drift" else (z, z + length, 0., 0., 0., 0.))

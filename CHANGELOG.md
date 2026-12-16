@@ -15,6 +15,12 @@ Runner diagnostics (`studyrun`; the tracking is unchanged):
   rms of a fixed-time snapshot, which mixes particles at different points of the lattice, they are invariants of the linear
   optics and do not change with the bunch length or position.
 
+Lattice:
+
+- `arc_lattice_cells` (default None): `[[cell index, arc], ...]` replaces the arc of those cells, for dispersion suppressors
+  and other insertions (`arcs.arcs_by_cell`). Each arc must still fill `arc_length_m`; the total bending is not checked, and
+  `gamma_t` must be set to the new lattice's value (`ArcOptics.gamma_t`).
+
 RF:
 
 - `rf_locations_m` (default None, the distributed RF as before): thin cavities at these arc positions, sharing the voltage. A
