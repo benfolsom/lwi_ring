@@ -90,6 +90,9 @@ class Config:
     collective: bool = True
     backend: str = "cpu"
     precision: str | None = None              # cupy only: "float32" (consumer cards) or "float64" (default); must stay None for cpu/mlx
+    # cpu only: threads for the field solve's FFTs (SciPy workers) and the per-particle gather and push loops (parallel.py), and
+    # for the arc transport; needs NUMBA_NUM_THREADS >= cpu_threads in the environment. Results do not depend on it.
+    cpu_threads: int = 1
     wall_limit_s: float | None = None
     aperture_m: float | None = None           # many_turn absorbing aperture; None = --aperture-mm (30 mm)
     # Mitigation tools; every default reproduces the earlier behaviour exactly.
@@ -823,6 +826,8 @@ class Config:
             raise ValueError("supported deposition orders: 1/2; backends: cpu/mlx/cupy")
         if self.precision not in (None, "float32", "float64") or (self.precision and self.backend != "cupy"):
             raise ValueError("precision (float32/float64) applies to the cupy backend only")
+        if int(self.cpu_threads) != self.cpu_threads or self.cpu_threads < 1 or (self.cpu_threads > 1 and self.backend != "cpu"):
+            raise ValueError("cpu_threads: a positive integer, above 1 for the cpu backend only")
         if self.opposing not in ("charged", "neutral", "absent"):
             raise ValueError("opposing must be charged, neutral, or absent")
         if self.steps_per_turn % self.tune_samples_per_turn:
@@ -978,7 +983,7 @@ def save(path: Path, value: object) -> None:
     temp.replace(path)
 
 
-def backend_for(selection: str, precision: str | None = None) -> PICBackend:
+def backend_for(selection: str, precision: str | None = None, threads: int = 1) -> PICBackend:
     """Use the required interpreter; optionally expose an existing MLX package.
 
     Append, rather than prepend, the compatible external site-packages so the
@@ -992,6 +997,10 @@ def backend_for(selection: str, precision: str | None = None) -> PICBackend:
             raise RuntimeError("MLX absent: set RING_MLX_SITE to an existing compatible installation")
         sys.path.append(str(site))
         os.environ["RING_MLX_SITE"] = str(site)
+    if selection == "cpu" and threads > 1:
+        from .parallel import ThreadedBackend, set_threads
+        set_threads(threads)
+        return ThreadedBackend()
     return select_backend(selection, precision) if precision else select_backend(selection)
 
 
@@ -1757,7 +1766,7 @@ class RingFields:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.p = physics(cfg)
-        self.backend = backend_for(cfg.backend, cfg.precision)
+        self.backend = backend_for(cfg.backend, cfg.precision, cfg.cpu_threads)
         self.half_xy_m = cfg.half_extent()
         self.shape = (cfg.grid[0]+4, cfg.grid[1]+4, cfg.grid[2])
         self.last_boundary = {}
@@ -1799,12 +1808,12 @@ class RingFields:
 
     def rfft(self, a: object, shape: tuple | None = None) -> object:
         if self.cfg.backend == "cpu":
-            return fft.rfftn(a, s=shape, workers=1)
+            return fft.rfftn(a, s=shape, workers=self.cfg.cpu_threads)
         return self.backend.xp.fft.rfftn(a, s=shape, axes=(0, 1, 2))
 
     def irfft(self, a: object) -> object:
         if self.cfg.backend == "cpu":
-            return fft.irfftn(a, s=self.fft_shape, workers=1)
+            return fft.irfftn(a, s=self.fft_shape, workers=self.cfg.cpu_threads)
         return self.backend.xp.fft.irfftn(a, s=self.fft_shape, axes=(0, 1, 2))
 
     def coordinates(self, position: np.ndarray, center: np.ndarray) -> np.ndarray:
@@ -2734,7 +2743,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         from .wallfb import WallFeedback
         wfb = WallFeedback(cfg, p, ElectronLens(cfg, p), directory)
     solver = RingFields(cfg) if cfg.collective else None
-    backend = solver.backend if solver else backend_for(cfg.backend, cfg.precision)
+    backend = solver.backend if solver else backend_for(cfg.backend, cfg.precision, cfg.cpu_threads)
     lens = ElectronLens(cfg, p) if cfg.lens_enabled() and cfg.column_electrons == "rigid" else None
     errors = LatticeErrors(cfg, p) if cfg.errors_enabled() else None
     cends = ColumnEnds(cfg, p) if column_end_kicks(cfg) else None

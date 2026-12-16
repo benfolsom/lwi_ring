@@ -25,7 +25,8 @@ only needed for the Apple GPU backend. For an NVIDIA GPU (CuPy), see `README_GPU
 
 ## Quick start
 
-Run one case from a JSON file of `Config` fields. One thread per process is the usual setting:
+Run one case from a JSON file of `Config` fields. One thread per process is the usual setting; a single long run can use several
+cores with `cpu_threads` (below):
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 NUMBA_NUM_THREADS=1
@@ -63,6 +64,10 @@ installed package, or else from `$RING_MLX_SITE`) and `backend="cupy"` (NVIDIA G
 `precision` `"float32"` or `"float64"`; setup and a validation script in `README_GPU.md` and `validate_gpu.py`). Only the kernels move
 to the GPU; the rest of a step runs on one CPU core. GPU results are not bit-comparable with CPU results, and the test suite does not
 run them (the `mlx` marker is reserved and never selected by default).
+
+`cpu_threads = n` (CPU backend) runs the field solve's FFTs on n SciPy workers and the per-particle loops of the gather, the Boris
+push (`parallel.py`) and the arc transport on n Numba threads; the charge deposit stays serial. Set `NUMBA_NUM_THREADS` to at least n
+in the environment. The arithmetic per particle is unchanged, so the results do not depend on n.
 
 ## Options by physics feature
 

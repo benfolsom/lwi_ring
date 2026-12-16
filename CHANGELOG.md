@@ -11,6 +11,13 @@ Runner diagnostics (`studyrun`; the tracking is unchanged):
   and the mean and rms momentum deviation.
 - `--dump-every=N`: proton coordinates at turn 0 and every N turns (`NAME/dumps/`).
 
+Speed:
+
+- `cpu_threads` (CPU backend, default 1): the field solve's FFTs on several SciPy workers, and threaded per-particle gather and
+  Boris push (`parallel.py`, the reference kernels' arithmetic); the deposit stays serial. Results do not depend on the thread count.
+- The arc transport is compiled (Numba, one particle per iteration, threaded with `cpu_threads`), about 4 times faster on one
+  core. It agrees with 0.5.0 to rounding: the library cos/sin differ from NumPy's in the last bit for about 0.1% of the particles.
+
 ## 0.5.0 (2026-12-15)
 
 Real arcs and coupling correction (all inert at their defaults; existing results unchanged bit for bit):

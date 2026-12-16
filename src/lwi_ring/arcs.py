@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from numba import njit, prange
 
 KINDS = ("drift", "cf", "quad", "sext")
 
@@ -41,17 +42,63 @@ def validate_arc_lattice(elements, arc_length: float) -> None:
         raise ValueError(f"arc_lattice lengths sum to {total} m, the arc is {arc_length} m")
 
 
-def _blocks(k: np.ndarray, length: np.ndarray):
-    """Per-particle 2x2 blocks (c, s, c', s') of u'' = -k u over length (vectorised; k of either sign)."""
-    c, sn, cp, sp = np.ones_like(k), length.copy(), np.zeros_like(k), np.ones_like(k)
-    pos, neg = k > 1e-14, k < -1e-14
-    if pos.any():
-        r = np.sqrt(k[pos]); a = r * length[pos]
-        c[pos], sn[pos], cp[pos], sp[pos] = np.cos(a), np.sin(a) / r, -r * np.sin(a), np.cos(a)
-    if neg.any():
-        r = np.sqrt(-k[neg]); a = r * length[neg]
-        c[neg], sn[neg], cp[neg], sp[neg] = np.cosh(a), np.sinh(a) / r, r * np.sinh(a), np.cosh(a)
-    return c, sn, cp, sp
+@njit(cache=True)
+def _block(k: float, length: float):
+    """2x2 block (c, s, c', s') of u'' = -k u over length (k of either sign)."""
+    if k > 1e-14:
+        r = math.sqrt(k); a = r * length
+        return math.cos(a), math.sin(a) / r, -r * math.sin(a), math.cos(a)
+    if k < -1e-14:
+        r = math.sqrt(-k); a = r * length
+        return math.cosh(a), math.sinh(a) / r, r * math.sinh(a), math.cosh(a)
+    return 1.0, length, 0.0, 1.0
+
+
+@njit(cache=True, parallel=True)
+def _transport_kernel(sec, bg, span, x0, u0, z0, position, momentum):
+    """ArcElements.transport for every particle (sec rows: lo, hi, kx2, ky2, h, k2l, roll; tiled over three turns)."""
+    n, ns = len(z0), len(sec)
+    for p in prange(n):
+        a0, a1 = z0[p], position[p, 2]
+        lo, hi = min(a0, a1), max(a0, a1)
+        i0 = np.searchsorted(sec[:, 0], lo, side="right") - 1
+        hit = False
+        for j in range(span):
+            e = min(max(i0 + j, 0), ns - 1)
+            if (min(hi, sec[e, 1]) - max(lo, sec[e, 0])) > 0 and (sec[e, 2] != 0 or sec[e, 3] != 0 or sec[e, 4] != 0):
+                hit = True
+            if sec[e, 5] != 0 and lo < sec[e, 0] and sec[e, 0] <= hi:
+                hit = True
+        if not hit:
+            continue
+        ux, uy, uzz = u0[p, 0], u0[p, 1], u0[p, 2]
+        unorm = math.sqrt(ux * ux + uy * uy + uzz * uzz)
+        delta = unorm / bg - 1.0
+        f = 1.0 / (1.0 + delta)
+        x, xp = x0[p, 0], ux / uzz
+        y, yp = x0[p, 1], uy / uzz
+        for j in range(span):
+            e = min(max(i0 + j, 0), ns - 1)
+            ell = max(min(a1, sec[e, 1]) - max(a0, sec[e, 0]), 0.0)
+            kx, ky, drive = sec[e, 2] * f, sec[e, 3] * f, sec[e, 4] * delta * f
+            c, sn, cp, sp = _block(kx, ell)
+            if abs(kx) <= 1e-14:
+                dx = drive * ell * ell / 2
+            else:
+                dx = drive * (1 - c) / kx
+            dxp = drive * sn
+            x, xp = c * x + sn * xp + dx, cp * x + sp * xp + dxp
+            c, sn, cp, sp = _block(ky, ell)
+            y, yp = c * y + sn * yp, cp * y + sp * yp
+            if sec[e, 5] != 0 and a0 < sec[e, 0] and sec[e, 0] <= a1:
+                k2l = sec[e, 5] * f
+                ca, sa = math.cos(sec[e, 6]), math.sin(sec[e, 6])
+                uu, vv = ca * x + sa * y, -sa * x + ca * y          # sextupole frame (rolled)
+                dU, dV = -0.5 * k2l * (uu * uu - vv * vv), k2l * uu * vv
+                xp, yp = xp + ca * dU - sa * dV, yp + sa * dU + ca * dV
+        uz = unorm / math.sqrt(1 + xp * xp + yp * yp)
+        position[p, 0], position[p, 1] = x, y
+        momentum[p, 0], momentum[p, 1], momentum[p, 2] = xp * uz, yp * uz, uz
 
 
 def _layout(cfg, track):
@@ -134,49 +181,15 @@ class ArcElements:
 
     def transport(self, s, x0: np.ndarray, u0: np.ndarray, z0: np.ndarray) -> None:
         """Replace the straight half-drift by the exact arc map for protons whose path [z0, z1] overlaps a thick element or
-        crosses a sextupole (kicked at its position, in order with the magnets, |u| conserved)."""
-        z1 = s.position_m[:, 2]
-        lo, hi = np.minimum(z0, z1), np.maximum(z0, z1)
-        i0 = np.searchsorted(self.sec[:, 0], lo, side="right") - 1
-        span = int(math.ceil(float(np.max(hi - lo)) / self.min_sec)) + 3 + self.n_thin_max if len(z0) else 0
-        thick = np.zeros(len(z0), bool)
-        for j in range(span):
-            e = np.clip(i0 + j, 0, len(self.sec) - 1)
-            el = self.sec[e]
-            ov = (np.minimum(hi, el[:, 1]) - np.maximum(lo, el[:, 0])) > 0
-            thick |= ov & ((el[:, 2] != 0) | (el[:, 3] != 0) | (el[:, 4] != 0))
-            thick |= (el[:, 5] != 0) & (lo < el[:, 0]) & (el[:, 0] <= hi)
-        idx = np.flatnonzero(thick)
-        if not len(idx):
+        crosses a sextupole (kicked at its position, in order with the magnets, |u| conserved). Compiled, one particle per
+        iteration (threaded with Config.cpu_threads); the operations are those of the earlier vectorised NumPy form."""
+        if not len(z0):
             return
-        u = u0[idx]
-        unorm = np.sqrt(np.sum(u * u, axis=1))
-        delta = unorm / self.bg - 1.0
-        f = 1.0 / (1.0 + delta)
-        x, xp = x0[idx, 0].copy(), u[:, 0] / u[:, 2]
-        y, yp = x0[idx, 1].copy(), u[:, 1] / u[:, 2]
-        a0, a1 = z0[idx], z1[idx]
-        for j in range(span):
-            e = np.clip(i0[idx] + j, 0, len(self.sec) - 1)
-            el = self.sec[e]
-            ell = np.clip(np.minimum(a1, el[:, 1]) - np.maximum(a0, el[:, 0]), 0.0, None)
-            kx, ky, drive = el[:, 2] * f, el[:, 3] * f, el[:, 4] * delta * f
-            c, sn, cp, sp = _blocks(kx, ell)
-            small = np.abs(kx) <= 1e-14
-            dx = np.where(small, drive * ell * ell / 2, drive * (1 - c) / np.where(small, 1.0, kx))
-            dxp = drive * sn
-            x, xp = c * x + sn * xp + dx, cp * x + sp * xp + dxp
-            c, sn, cp, sp = _blocks(ky, ell)
-            y, yp = c * y + sn * yp, cp * y + sp * yp
-            k2l = np.where((el[:, 5] != 0) & (a0 < el[:, 0]) & (el[:, 0] <= a1), el[:, 5] * f, 0.0)
-            if np.any(k2l):
-                ca, sa = np.cos(el[:, 6]), np.sin(el[:, 6])
-                uu, vv = ca * x + sa * y, -sa * x + ca * y          # sextupole frame (rolled)
-                dU, dV = -0.5 * k2l * (uu * uu - vv * vv), k2l * uu * vv
-                xp, yp = xp + ca * dU - sa * dV, yp + sa * dU + ca * dV
-        uz = unorm / np.sqrt(1 + xp * xp + yp * yp)
-        s.position_m[idx, 0], s.position_m[idx, 1] = x, y
-        s.momentum_mc[idx, 0], s.momentum_mc[idx, 1], s.momentum_mc[idx, 2] = xp * uz, yp * uz, uz
+        z1 = s.position_m[:, 2]
+        span = int(math.ceil(float(np.max(np.abs(z1 - z0))) / self.min_sec)) + 3 + self.n_thin_max
+        _transport_kernel(self.sec, float(self.bg), int(span), np.ascontiguousarray(x0, dtype=np.float64),
+                          np.ascontiguousarray(u0, dtype=np.float64), np.ascontiguousarray(z0, dtype=np.float64),
+                          s.position_m, s.momentum_mc)
 
     def kicks(self, beams: list, meta: list, dt: float) -> list:
         """No midpoint kicks: thick elements and sextupoles act inside the half-drifts (transport)."""
