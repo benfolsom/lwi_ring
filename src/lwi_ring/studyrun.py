@@ -13,7 +13,8 @@ NAME/m2diag.jsonl, one row per turn (none with --no-diag):
     (x, Px, y, Py) with canonical momenta P = u + (e B_z / 2 m c) (-y, x) about the machine axis (invariant through the solenoids),
     B_z the present solenoid field (ramp_solenoid_follow); with real arcs (arc_lattice) also the betatron part, the same quantities
     after removing the linear dispersion D delta of each particle (ArcOptics, delta from |u| and the reference momentum), and the
-    mean and rms delta;
+    mean and rms delta, and the normalised emittances of the two eigenmodes from each particle's own action
+    (ArcOptics.mode_emittances: closed orbit and D delta removed, local eigenvectors; independent of the bunch position);
   * --shape: "shape", per column and species, the weighted mean over the 7 in-column bins of <r^4>/<r^2>^2
     about the bin centroid (flat-top 1.33, painted p = -0.5 1.43, Gaussian 2; hollow below 1.33);
   * --dump-every=N: the proton coordinates (position_m, momentum_mc, population) at turn 0 and every N turns, NAME/dumps/tNNNNN.npz;
@@ -171,7 +172,8 @@ class ColumnDiagnostics:
             e4b, exyb, evb = self._emittances(pb, ub, w, a)
             dm = np.average(delta, weights=w)
             row.update(emit4d_betatron_m=e4b, emit_canon_xy_betatron_m=exyb, eigen_emit_betatron_m=evb,
-                       delta_mean=float(dm), delta_rms=float(np.sqrt(np.average((delta - dm)**2, weights=w))))
+                       delta_mean=float(dm), delta_rms=float(np.sqrt(np.average((delta - dm)**2, weights=w))),
+                       mode_emit_m=self.arc_optics.mode_emittances(pos, u, w, bg))
         return row
 
     def dump(self, beams, turn: int) -> None:

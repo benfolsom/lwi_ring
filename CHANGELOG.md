@@ -10,6 +10,10 @@ Runner diagnostics (`studyrun`; the tracking is unchanged):
 - With real arcs, the per-turn rows also give the betatron part of the emittances (linear dispersion D delta removed per particle)
   and the mean and rms momentum deviation.
 - `--dump-every=N`: proton coordinates at turn 0 and every N turns (`NAME/dumps/`).
+- `ArcOptics.mode_emittances` and the per-turn `mode_emit_m`: the normalised emittances of the two eigenmodes from each
+  particle's own action (closed orbit and D delta removed, local eigenvectors, canonical slopes inside the solenoids). Unlike the
+  rms of a fixed-time snapshot, which mixes particles at different points of the lattice, they are invariants of the linear
+  optics and do not change with the bunch length or position.
 
 Speed:
 

@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 from numba import njit, prange
+from scipy.constants import c as _C, elementary_charge as _E, proton_mass as _MP
 
 KINDS = ("drift", "cf", "quad", "sext")
 
@@ -239,6 +240,9 @@ class ArcOptics:
         co0 = LinearLattice(cfg, p, track, None).closed_orbit(nodes)
         co1 = LinearLattice(cfg, p, track, None, delta=d).closed_orbit(nodes)
         self.D = (co1.table - co0.table) / d                         # (nodes, 4): D_x, D_x', D_y, D_y'
+        self.CO = co0.table                                          # (nodes, 4): closed orbit at delta = 0 (lattice errors)
+        self.track, self.cfg = track, cfg
+        self.bg0 = p["gamma"] * p["beta"]
         # momentum compaction of the straight-frame model: alpha_c = (1/C) sum over bends of h D_x ds
         h = np.zeros(nodes)
         for kind_z0, kind_z1, _, _, _, hh in [s for s in lat.sections if len(s) > 5 and s[5]]:
@@ -261,6 +265,29 @@ class ArcOptics:
         if delta is not None:
             X = X + self._interp(z, self.D) * np.asarray(delta)[:, None]
         return X
+
+    def mode_emittances(self, position: np.ndarray, momentum: np.ndarray, weight: np.ndarray, bg: float) -> list:
+        """Normalised emittances of the two eigenmodes from the particles' own actions: with X = (x, x', y, y') (x' = u_x/u_z)
+        less the closed orbit and the dispersion D delta at each particle's z (delta = |u|/bg - 1), the amplitude of mode k is
+        a_k = V_k(z)^H J X and eps_k = 2 <|a_k|^2> bg (eps_k = eps for the matched load). Each |a_k| is an invariant of the
+        linear optics, so unlike the rms of a snapshot this does not depend on where along the lattice the bunch is."""
+        z = position[:, 2]
+        delta = np.linalg.norm(momentum, axis=1) / bg - 1
+        X = np.column_stack([position[:, 0], momentum[:, 0] / momentum[:, 2], position[:, 1], momentum[:, 1] / momentum[:, 2]])
+        X = X - self._interp(z, self.CO) - self._interp(z, self.D) * delta[:, None]
+        V = self._interp(z, self.V)                                   # (n, 4, 2)
+        # inside a solenoid the slopes are not canonical: x'_c = x' - K y, y'_c = y' + K x with K = q B / (2 p) (signed,
+        # the present field), applied to the particle and to the eigenvectors alike
+        follow = self.cfg.ramp_solenoid_follow if self.cfg.ramp_final_energy_mev is not None else 0.0
+        b = self.cfg.solenoid_bz_t * ((1 - follow) + follow * bg / self.bg0)
+        K = b * _E / (2 * _MP * _C * bg) * self.track.field_sign(np.ascontiguousarray(z, dtype=np.float64) % self.length)
+        X[:, 1] -= K * X[:, 2]; X[:, 3] += K * X[:, 0]
+        V = V.copy()
+        V[:, 1, :] -= K[:, None] * V[:, 2, :]; V[:, 3, :] += K[:, None] * V[:, 0, :]
+        J = np.array([[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 0, 1], [0, 0, -1, 0]], float)
+        JX = X @ J.T
+        a = np.einsum("nik,ni->nk", np.conj(V), JX)                   # (n, 2)
+        return [float(2 * np.average(np.abs(a[:, k])**2, weights=weight) * bg) for k in range(2)]
 
     def twiss(self, z: np.ndarray, plane: int) -> tuple[np.ndarray, np.ndarray]:
         S = self._interp(z, self.S1)
