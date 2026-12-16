@@ -25,6 +25,14 @@ Lattice:
   transport, the linear optics, the mode emittances and the canonical momenta; `Racetrack.field_sign` stays the unit
   polarity. Not available with electron lenses or columns, or with `solenoid_retune`, which assume one field.
 
+Thin kicks:
+
+- `thin_kick_solenoid_rotation` (default False, the previous behaviour): the lattice-error and column-end kicks are applied
+  at the step midpoint as the kick received at the element and carried along the solenoid helix to the midpoint (rotated
+  by the Larmor angle, displaced along the helix) instead of along a straight line. With the solenoid in the half-drifts
+  the straight-line correction misdirects each kick by up to the Larmor angle over half a step, differently every turn;
+  at 512 steps this heated a zero-current beam with dipole errors by several per cent in 2,000 turns.
+
 RF:
 
 - `rf_locations_m` (default None, the distributed RF as before): thin cavities at these arc positions, sharing the voltage. A

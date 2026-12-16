@@ -180,6 +180,8 @@ class Config:
     # is loaded from the 4-D linear lattice with D delta, and a ramp needs ramp_solenoid_follow = 1 (all optics scale with
     # the rigidity). tune/tune_x/tune_y must state the lattice's tunes (used by diagnostics only); gamma_t is not derived.
     arc_lattice: list | None = None
+    thin_kick_solenoid_rotation: bool = False # lattice-error and column-end kicks carried along the solenoid helix to the
+                                              # step midpoint (solenoid_edge_in_drift); False: straight-line position correction
     solenoid_cell_scale: list | None = None   # field of each straight relative to solenoid_bz_t (protons only; no electrons)
     arc_lattice_cells: list | None = None     # [[cell index, arc], ...]: other arcs in these cells (arcs.arcs_by_cell)
     # The legacy entry-edge treatment adds the fringe kick after the step's Boris rotation, so the kick is not
@@ -1982,6 +1984,35 @@ def omega_beta_of(p: dict, info: dict) -> float:
     return np.asarray(p["omega_beta_hminus"] if info["role"] == "hminus" else p["omega_beta"])
 
 
+def solenoid_thin_kicks(track, s: Species, du: np.ndarray, dx: np.ndarray, where: np.ndarray) -> None:
+    """Thin transverse kicks inside a solenoid, applied at the step midpoint (Config.thin_kick_solenoid_rotation).
+
+    du (momentum increment, mc units) and dx (position correction) were formed for a field-free path: a kick du0 received
+    at `where` and the straight drift from there to the midpoint, du0 (z - where)/u_z. When the solenoid lives in the
+    half-drifts (edge_drift), the path between `where` and the midpoint is a helix, so the exact equivalent at the
+    midpoint is the kick carried along it: du0 rotated by exp(-i Omega t) and the displacement (du0 c/gamma) g(t), with
+    t = (z - where)/v_z and g(t) = (1 - exp(-i Omega t))/(i Omega), as in Racetrack.edge_drift. Rewrites du and dx in
+    place for the kicked particles whose `where` is inside a straight (field from Racetrack.field_at); it assumes that no
+    solenoid edge lies between `where` and the midpoint (true when kicks sit more than half a step from the edges).
+    """
+    b = track.cfg.solenoid_bz_t * track.b_scale
+    if not b:
+        return
+    field = track.field_at(np.ascontiguousarray(where % track.cfg.circumference_m, dtype=np.float64))
+    i = np.flatnonzero((field != 0) & np.any(du != 0, axis=1))
+    if not len(i):
+        return
+    gamma = lorentz_gamma(s)[i]
+    t = (s.position_m[i, 2] - where[i]) / velocity(s)[i, 2]
+    omega = s.charge_c * b * field[i] / (gamma * s.mass_kg)
+    kick = du[i, 0] + 1j * du[i, 1]
+    g = np.where(omega == 0, t, -np.expm1(-1j * omega * t) / (1j * np.where(omega == 0, 1.0, omega)))
+    moved = kick * np.exp(-1j * omega * t)
+    shift = kick * C / gamma * g
+    du[i, 0], du[i, 1] = moved.real, moved.imag
+    dx[i, 0], dx[i, 1] = shift.real, shift.imag
+
+
 class LatticeErrors:
     """Thin-lens gradient and dipole errors at M fixed locations (external, seeded, per run).
 
@@ -2004,6 +2035,7 @@ class LatticeErrors:
             self.dk = self.dk + np.asarray(cfg.error_trim_dk, float)
         self.spacing = cfg.circumference_m / self.count
         self.location = (np.arange(self.count) + 0.5) * self.spacing
+        self.solenoid_track = None          # set by run() with Config.thin_kick_solenoid_rotation
 
     def describe(self) -> dict:
         return dict(count=self.count, seed=self.cfg.error_seed, dk_rms=self.cfg.error_dk_rms,
@@ -2029,6 +2061,10 @@ class LatticeErrors:
                                           float(self.spacing), int(self.count), float(length), np.ascontiguousarray(self.location, dtype=np.float64),
                                           np.ascontiguousarray(self.dk, dtype=np.float64), np.ascontiguousarray(self.theta, dtype=np.float64),
                                           float((q_ref * 2 * math.pi / length)**2)))
+                if self.solenoid_track is not None:
+                    j = np.floor((z + v * dt / 2) / self.spacing - 0.5).astype(np.int64)
+                    where = self.location[j % self.count] + (j // self.count) * length
+                    solenoid_thin_kicks(self.solenoid_track, s, result[-1][0], result[-1][1], where)
                 continue
             lo, hi = z - v * dt / 2, z + v * dt / 2
             # last location at or below hi (count may be periodic-wrapped), kicked if above lo
@@ -2375,6 +2411,7 @@ class ColumnEnds:
             gaps = np.diff(np.concatenate([self.location, self.location[:1] + cfg.circumference_m]))
             if np.any(gaps <= cfg.circumference_m / cfg.steps_per_turn):
                 raise ValueError("skew_trims: every trim must be more than one step from the column ends and the other trims")
+        self.solenoid_track = None          # set by run() with Config.thin_kick_solenoid_rotation
 
     def thin_matrices(self) -> list:
         """(s, 5x5 affine matrix on (x, x', y, y', 1)) of every element, for the linear model."""
@@ -2416,6 +2453,8 @@ class ColumnEnds:
             angle = np.zeros((len(z), 2))
             angle[c] = kick
             result.append((angle * u[:, 2:3], angle * (z - where)[:, None]))
+            if self.solenoid_track is not None:
+                solenoid_thin_kicks(self.solenoid_track, s, result[-1][0], result[-1][1], where)
         return result
 
 
@@ -2781,6 +2820,10 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
     errors = LatticeErrors(cfg, p) if cfg.errors_enabled() else None
     cends = ColumnEnds(cfg, p) if column_end_kicks(cfg) else None
     track = Racetrack(cfg, p) if cfg.racetrack() else None
+    if cfg.thin_kick_solenoid_rotation and track is not None and track.edge_in_drift:
+        for element in (errors, cends):
+            if element is not None:
+                element.solenoid_track = track
     arcs = None
     if cfg.arc_lattice is not None:
         from .arcs import ArcElements
