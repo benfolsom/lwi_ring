@@ -20,6 +20,10 @@ Lattice:
 - `arc_lattice_cells` (default None): `[[cell index, arc], ...]` replaces the arc of those cells, for dispersion suppressors
   and other insertions (`arcs.arcs_by_cell`). Each arc must still fill `arc_length_m`; the total bending is not checked, and
   `gamma_t` must be set to the new lattice's value (`ArcOptics.gamma_t`).
+- `solenoid_cell_scale` (default None): the field of each straight relative to `solenoid_bz_t` (one positive factor per
+  straight, polarity kept), for matching insertions. It scales the solenoid body and its hard-edge kicks in the proton
+  transport, the linear optics, the mode emittances and the canonical momenta; `Racetrack.field_sign` stays the unit
+  polarity. Not available with electron lenses or columns, or with `solenoid_retune`, which assume one field.
 
 RF:
 

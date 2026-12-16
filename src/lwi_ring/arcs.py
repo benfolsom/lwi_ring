@@ -308,7 +308,7 @@ class ArcOptics:
         # the present field), applied to the particle and to the eigenvectors alike
         follow = self.cfg.ramp_solenoid_follow if self.cfg.ramp_final_energy_mev is not None else 0.0
         b = self.cfg.solenoid_bz_t * ((1 - follow) + follow * bg / self.bg0)
-        K = b * _E / (2 * _MP * _C * bg) * self.track.field_sign(np.ascontiguousarray(z, dtype=np.float64) % self.length)
+        K = b * _E / (2 * _MP * _C * bg) * self.track.field_at(np.ascontiguousarray(z, dtype=np.float64) % self.length)
         X[:, 1] -= K * X[:, 2]; X[:, 3] += K * X[:, 0]
         V = V.copy()
         V[:, 1, :] -= K[:, None] * V[:, 2, :]; V[:, 3, :] += K[:, None] * V[:, 0, :]

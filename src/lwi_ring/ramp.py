@@ -331,7 +331,7 @@ class Ramp:
         p = dict(self.p, gamma=self.gamma, beta=self.beta)
         if track is None:
             return [float(q) for q in cfg.plane_tunes()]
-        frozen = SimpleNamespace(starts=track.starts, sign=track.sign, ls=track.ls, la=track.la,
+        frozen = SimpleNamespace(starts=track.starts, sign=track.sign, field=track.field, ls=track.ls, la=track.la,
                                  k_arc=track.k_arc,
                                  k_straight=np.sqrt(track.k_straight**2 + self.extra_k2))
         frozen_cfg = replace(cfg, solenoid_bz_t=cfg.solenoid_bz_t * self.b_scale)
@@ -342,7 +342,7 @@ class Ramp:
         the solenoid (a beam with zero canonical angular momentum has kinetic swirl +-q B r/2 inside the field)."""
         if self.track is None or not self.cfg.solenoid_bz_t:
             return u
-        kappa = self.cfg.solenoid_bz_t * self.b_scale * self.track.field_sign(z) * E / (2 * MP * C)
+        kappa = self.cfg.solenoid_bz_t * self.b_scale * self.track.field_at(z) * E / (2 * MP * C)
         return u + kappa[:, None] * np.column_stack((-xy[:, 1], xy[:, 0]))
 
     def core_slice(self, protons: list, half_width_m: float = 7.5) -> dict | None:

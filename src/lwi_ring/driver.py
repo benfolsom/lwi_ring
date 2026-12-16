@@ -180,6 +180,7 @@ class Config:
     # is loaded from the 4-D linear lattice with D delta, and a ramp needs ramp_solenoid_follow = 1 (all optics scale with
     # the rigidity). tune/tune_x/tune_y must state the lattice's tunes (used by diagnostics only); gamma_t is not derived.
     arc_lattice: list | None = None
+    solenoid_cell_scale: list | None = None   # field of each straight relative to solenoid_bz_t (protons only; no electrons)
     arc_lattice_cells: list | None = None     # [[cell index, arc], ...]: other arcs in these cells (arcs.arcs_by_cell)
     # The legacy entry-edge treatment adds the fringe kick after the step's Boris rotation, so the kick is not
     # rotated through the rest of the step: a first-order (one-step) error, ~ K ds of the focusing. True rotates
@@ -945,6 +946,13 @@ class Config:
             raise ValueError("lens_region=straights, the solenoid and arc_lattice need a racetrack layout")
         if self.arc_lattice_cells is not None and self.arc_lattice is None:
             raise ValueError("arc_lattice_cells replaces arcs of arc_lattice: set arc_lattice")
+        if self.solenoid_cell_scale is not None:
+            s = self.solenoid_cell_scale
+            if not (self.racetrack() and self.solenoid_bz_t) or not isinstance(s, (list, tuple)) or len(s) != self.lattice_periods \
+                    or not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in s):
+                raise ValueError("solenoid_cell_scale: one positive factor per straight (lattice_periods), with a solenoid racetrack")
+            if self.solenoid_retune or self.lens_enabled():
+                raise ValueError("solenoid_cell_scale: not with solenoid_retune or electron lenses/columns (they assume one field)")
         self.validate_stage2()
         if self.damper_kappa is not None:
             if len(self.damper_kappa) != 2 or self.damper_slots < 1 or self.steps_per_turn % self.damper_slots or self.damper_delay_turns < 0 \
@@ -1228,6 +1236,8 @@ class Racetrack:
         self.starts = np.arange(self.periods) * (self.ls + self.la)   # straight origins
         self.sign = np.array([1. if (cfg.solenoid_polarity == "same" or j % 2 == 0) else -1.
                               for j in range(self.periods)])
+        # signed field of each straight relative to solenoid_bz_t (Config.solenoid_cell_scale); sign stays the unit polarity
+        self.field = self.sign if cfg.solenoid_cell_scale is None else self.sign * np.asarray(cfg.solenoid_cell_scale, float)
         self.match_dq2 = None
         self.beta_now, self.b_scale, self.extra_k2 = None, 1.0, 0.0     # ramp state (None = design)
         self.edge_in_drift = bool(cfg.solenoid_edge_in_drift and cfg.solenoid_bz_t)
@@ -1249,13 +1259,13 @@ class Racetrack:
         self._fs_hi = np.array([start + self.ls for start in self.starts])
         order = np.argsort(self._ov_lo.ravel(), kind="stable")
         self._st_lo, self._st_hi = self._ov_lo.ravel()[order], self._ov_hi.ravel()[order]       # straights (all images), by start
-        self._st_sign = np.repeat(self.sign, 3)[order]
+        self._st_sign = np.repeat(self.field, 3)[order]
         edges, signs = [], []
         for j, start in enumerate(self.starts):
             for edge, direction in ((start, 1.), (start + self.ls, -1.)):
                 for shift in shifts:
                     edges.append(edge + shift)
-                    signs.append(direction * self.sign[j])
+                    signs.append(direction * self.field[j])
         order = np.argsort(edges, kind="stable")
         self._edges, self._edge_sign = np.asarray(edges)[order], np.asarray(signs)[order]
         gaps = np.diff(self._edges)
@@ -1267,11 +1277,11 @@ class Racetrack:
         return np.floor(x / self.cell).astype(np.int64)
 
     def path_fraction(self, z: np.ndarray, v: np.ndarray, dt: float, signed: bool = False) -> np.ndarray:
-        """overlaps(z, v, dt).sum(axis=1), or (overlaps * sign).sum(axis=1) if signed, bit for bit."""
+        """overlaps(z, v, dt).sum(axis=1), or (overlaps * field).sum(axis=1) if signed, bit for bit."""
         lo, hi = z - v * dt / 2, z + v * dt / 2
         if not len(z) or not np.max(np.abs(hi - lo)) < self._short:
             ov = self.overlaps(z, v, dt)
-            return (ov * self.sign).sum(axis=1) if signed else ov.sum(axis=1)
+            return (ov * self.field).sum(axis=1) if signed else ov.sum(axis=1)
         # the only straight a step can overlap is the last one starting at or below its upper end
         r = searchsorted_right(self._st_lo, hi) - 1
         ok = r >= 0
@@ -1391,7 +1401,7 @@ class Racetrack:
             z, v = s.position_m[:, 2], velocity(s)[:, 2]
             return np.zeros(len(z)), np.zeros((len(z), 2)), np.zeros((len(z), 2))
         z, v, u = s.position_m[:, 2], velocity(s)[:, 2], s.momentum_mc
-        bz = (self.overlaps(z, v, dt) * self.sign).sum(axis=1) * b
+        bz = (self.overlaps(z, v, dt) * self.field).sum(axis=1) * b
         lo, hi = z - v * dt / 2, z + v * dt / 2
         slope = u[:, :2] / u[:, 2:3]
         du, dx = np.zeros((len(z), 2)), np.zeros((len(z), 2))
@@ -1404,11 +1414,11 @@ class Racetrack:
                     if not crossed.any():
                         continue
                     xy = s.position_m[:, :2] + slope * (where - z)[:, None]
-                    kick = direction * self.sign[j] * b * coupling * np.column_stack((xy[:, 1], -xy[:, 0]))
+                    kick = direction * self.field[j] * b * coupling * np.column_stack((xy[:, 1], -xy[:, 0]))
                     if self.cfg.solenoid_edge_rotation and direction > 0:
                         # the field acts on the new slope for the rest of the step: rotate the kick (Boris sense)
                         gamma_p = np.sqrt(1 + np.sum(u**2, axis=1))
-                        angle = -(s.charge_c * self.sign[j] * b / (gamma_p * s.mass_kg)) * (hi - where) / v
+                        angle = -(s.charge_c * self.field[j] * b / (gamma_p * s.mass_kg)) * (hi - where) / v
                         cos, sin = np.cos(angle), np.sin(angle)
                         kick = np.column_stack((cos * kick[:, 0] - sin * kick[:, 1], sin * kick[:, 0] + cos * kick[:, 1]))
                     kick = np.where(crossed[:, None], kick, 0.)
@@ -1418,11 +1428,18 @@ class Racetrack:
 
     def field_sign(self, z: np.ndarray) -> np.ndarray:
         """Signed unit solenoid field (0 outside, +-1 in the straights by polarity) at lab positions z."""
+        return self._field_lookup(z, self.sign)
+
+    def field_at(self, z: np.ndarray) -> np.ndarray:
+        """Signed solenoid field relative to solenoid_bz_t (field_sign times Config.solenoid_cell_scale) at positions z."""
+        return self._field_lookup(z, self.field)
+
+    def _field_lookup(self, z: np.ndarray, values: np.ndarray) -> np.ndarray:
         z = np.asarray(z)
         if z.ndim == 1 and z.dtype == np.float64:
             return field_sign_k(np.ascontiguousarray(z), float(self.cfg.circumference_m), float(self.cell), int(self.periods),
                                 np.ascontiguousarray(self.starts, dtype=np.float64), np.ascontiguousarray(self._fs_hi, dtype=np.float64),
-                                np.ascontiguousarray(self.sign, dtype=np.float64))
+                                np.ascontiguousarray(values, dtype=np.float64))
         zz = z % self.cfg.circumference_m
         out = np.zeros(len(z))
         k0 = self._cells(zz)
@@ -1430,7 +1447,7 @@ class Racetrack:
             j = k0 + dk
             ok = (j >= 0) & (j < self.periods)
             j = np.where(ok, j, 0)
-            out = np.where(ok & (zz >= self.starts[j]) & (zz < self._fs_hi[j]), self.sign[j], out)
+            out = np.where(ok & (zz >= self.starts[j]) & (zz < self._fs_hi[j]), values[j], out)
         return out
 
     def edge_drift(self, s: Species, h: float, lon=None) -> None:
@@ -1455,7 +1472,7 @@ class Racetrack:
         gamma = lorentz_gamma(s)
         zeta = s.position_m[:, 0] + 1j * s.position_m[:, 1]
         w = v[:, 0] + 1j * v[:, 1]
-        field0 = self.field_sign(z0)
+        field0 = self.field_at(z0)
         t_first = np.full(n, h)
         crossing = np.zeros(n, bool)
         where_all = np.zeros(n)
@@ -1476,7 +1493,7 @@ class Racetrack:
                         if hit.any():
                             crossing |= hit
                             where_all[hit] = where
-                            kick_sign[hit] = direction * self.sign[j]
+                            kick_sign[hit] = direction * self.field[j]
         t_first[crossing] = (where_all[crossing] - z0[crossing]) / (z1[crossing] - z0[crossing]) * h
 
         def helix(zeta, w, field, t, gam):
@@ -1492,7 +1509,7 @@ class Racetrack:
             u_xy = w[i] * gamma[i] / C - 1j * kick_sign[i] * b * coupling * zeta[i]       # rotated momentum + edge kick
             gamma[i] = np.sqrt(1 + np.abs(u_xy)**2 + s.momentum_mc[i, 2]**2)
             w[i] = u_xy * C / gamma[i]
-            zeta[i], w[i] = helix(zeta[i], w[i], self.field_sign(z1[i]), (h - t_first)[i], gamma[i])
+            zeta[i], w[i] = helix(zeta[i], w[i], self.field_at(z1[i]), (h - t_first)[i], gamma[i])
         s.position_m[:, 0], s.position_m[:, 1] = zeta.real, zeta.imag
         s.position_m[:, 2] = z1
         # momentum from the final velocity (gamma is conserved by the rotation; kicked particles carry their new gamma)

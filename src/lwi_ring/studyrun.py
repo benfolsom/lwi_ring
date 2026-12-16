@@ -152,7 +152,7 @@ class ColumnDiagnostics:
         bg = self.bg0 if gamma is None else float(np.sqrt(gamma**2 - 1))
         if track is not None and cfg.solenoid_bz_t:
             scale = (1 - self.follow) + self.follow * bg / self.bg0
-            bz = cfg.solenoid_bz_t * scale * (track.overlaps(zz, np.ones_like(zz), 1.0) * track.sign).sum(axis=1)
+            bz = cfg.solenoid_bz_t * scale * (track.overlaps(zz, np.ones_like(zz), 1.0) * track.field).sum(axis=1)
         else:
             bz = np.zeros_like(zz)
         a = E * bz / (2 * MP * C)

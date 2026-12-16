@@ -68,7 +68,7 @@ class LinearLattice:
         else:
             kk = cfg.solenoid_bz_t / (2 * brho)
             for j, start in enumerate(track.starts):
-                ksol = track.sign[j] * kk
+                ksol = getattr(track, "field", track.sign)[j] * kk
                 a, b = start, start + track.ls
                 self.sections.append((a, b, track.k_straight[0]**2, track.k_straight[1]**2, ksol))
                 if arcs is None:
