@@ -15,6 +15,13 @@ Runner diagnostics (`studyrun`; the tracking is unchanged):
   rms of a fixed-time snapshot, which mixes particles at different points of the lattice, they are invariants of the linear
   optics and do not change with the bunch length or position.
 
+RF:
+
+- `rf_locations_m` (default None, the distributed RF as before): thin cavities at these arc positions, sharing the voltage. A
+  proton gets its momentum kick at the step midpoint that ends the path from the previous midpoint containing a cavity, so the
+  momentum changes at the cavity, with its local dispersion, once per passage (also when a ramp changes the step). With real arcs
+  the distributed RF changes every proton's momentum everywhere, where the dispersion is not zero.
+
 Speed:
 
 - `cpu_threads` (CPU backend, default 1): the field solve's FFTs on several SciPy workers, and threaded per-particle gather and

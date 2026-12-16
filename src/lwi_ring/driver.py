@@ -164,6 +164,7 @@ class Config:
     rf_mismatch_dp: float = 1.0               # scale the matched delta by this (1 = matched)
     rf_mismatch_psi: float = 1.0              # scale the matched psi by this
     rf_offset_psi_rad: float = 0.0            # displace the bunch in RF phase
+    rf_locations_m: list | None = None        # thin cavities at these arc positions (voltage shared); None = distributed RF
     # ---- Periodic-lattice, solenoid-column and RF additions; every default reproduces the baseline driver bit for bit.
     # (b) Periodic solenoid lattice: the racetrack generalised to P identical cells [straight, arc]
     # (straight_length_m, arc_length_m per cell; P (straight + arc) = circumference). P = 2 is the racetrack.
@@ -880,6 +881,15 @@ class Config:
                 raise ValueError("with RF the bunch is loaded matched: proton_delta_rms must be 0")
             if self.rf_dE_turn_ev is not None and not self.rf_voltage_v:
                 raise ValueError("a ramp needs RF voltage")
+            if self.rf_locations_m is not None:
+                loc = np.sort(np.asarray(self.rf_locations_m, float) % self.circumference_m) \
+                    if isinstance(self.rf_locations_m, (list, tuple)) and self.rf_locations_m \
+                    and all(isinstance(v, (int, float)) and math.isfinite(v) for v in self.rf_locations_m) else None
+                if loc is None or not self.rf_voltage_v:
+                    raise ValueError("rf_locations_m: a non-empty list of finite positions (m), with RF voltage")
+                if np.any(np.diff(np.append(loc, loc[0] + self.circumference_m)) <= self.circumference_m / self.steps_per_turn) \
+                        and len(loc) > 1:
+                    raise ValueError("rf_locations_m: cavities must be more than one step apart")
         elif self.rf_h2_voltage_v or self.rf_dE_turn_ev is not None:
             raise ValueError("RF settings need gamma_t")
         if self.hminus_tune is not None and (not math.isfinite(self.hminus_tune) or self.hminus_tune <= 0):

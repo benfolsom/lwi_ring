@@ -11,7 +11,12 @@ s = -sign(eta); the separatrix is the lower barrier of Phi.
 
 In the PIC the kicks are applied each step (distributed RF, dt / T_ref of the turn gain),
 du_z = d gamma / beta_z, so the space-charge E_z from the Boris push acts on the same
-u_z. Slip enters through the arc speed ds/dt = v_z / (1 + alpha delta), alpha = 1/gamma_t^2.
+u_z. With Config.rf_locations_m the RF is instead a set of thin cavities: a proton whose step
+path crosses one gets that cavity's share V(phi_s + psi) / n of the turn gain, at the step
+midpoint (Longitudinal._cavity_kick), so its momentum changes where the cavity is, with the
+local dispersion. The reference energy still rises smoothly (update_ref), so with a ramp
+the synchronous particle's delta has a sawtooth of dE_turn / n around the ring.
+Slip enters through the arc speed ds/dt = v_z / (1 + alpha delta), alpha = 1/gamma_t^2.
 """
 from __future__ import annotations
 
@@ -19,7 +24,7 @@ import math
 
 import numpy as np
 
-from .kernels import velocity
+from .kernels import searchsorted_right, velocity
 from scipy import constants
 from scipy.optimize import brentq
 from scipy.special import erf, ndtri
@@ -151,6 +156,8 @@ class Longitudinal:
             self.de_turn_j = de_ev * E
             self.wave.v1, self.wave.v2 = self.wave.v1 * scale, self.wave.v2 * scale
         self.has_rf = cfg.rf_voltage_v > 0
+        self.cavities = None if cfg.rf_locations_m is None else \
+            np.sort(np.asarray(cfg.rf_locations_m, float) % cfg.circumference_m)
         eta0 = self.alpha - 1 / self.gamma**2
         if self.has_rf:
             self.phi_s = synchronous_phase(self.wave, self.de_turn_j / E, math.copysign(1.0, eta0),
@@ -158,6 +165,7 @@ class Longitudinal:
         else:
             self.phi_s = 0.0
         self.pending_dgamma = 0.0
+        self.dt_prev = 0.0                              # last step's dt (cavity paths; 0 before the first step)
 
     @property
     def beta(self) -> float:
@@ -200,15 +208,41 @@ class Longitudinal:
 
     def kick(self, s, dt: float, u: np.ndarray) -> None:
         """Gain of this step, V(phi_s + psi) dt / T_ref, added to u[:, 2] (the updated momentum of s,
-        evaluated at the step-midpoint position and velocity of s)."""
+        evaluated at the step-midpoint position and velocity of s); with cavities, V(phi_s + psi) / n for
+        the protons whose step path crosses one."""
         if not self.has_rf:
+            return
+        if self.cavities is not None:
+            self._cavity_kick(s, dt, u)
             return
         t_ref = self.cfg.circumference_m / (self.beta * C)
         volts = self.wave.volts(self.phi_s + self.psi_of(s.position_m[:, 2]))
         dgamma = E * volts / (MP * C**2) * dt / t_ref
         u[:, 2] += dgamma * C / velocity(s)[:, 2]
 
+    def _cavity_kick(self, s, dt: float, u: np.ndarray) -> None:
+        """Thin cavities (Config.rf_locations_m, more than one step apart). A proton is kicked at the midpoint that
+        ends the path (previous midpoint, this midpoint] containing a cavity (from the start on the first step). That
+        path is the two half-drifts, (dt_prev + dt) / 2 at the arc speed of the momentum of s before this push (the
+        driver passes s unchanged and u updated), so the paths of successive steps tile the ring and each passage
+        gives one kick, also when a ramp changes dt. Kicks land up to one step after the cavity
+        (half a step on average); many_turn passes the pushed momentum, which shifts a path end by the push's change
+        of speed times dt."""
+        loc, length = self.cavities, self.cfg.circumference_m
+        z = s.position_m[:, 2]
+        v = velocity(s)[:, 2]
+        arc_v = v / (1 + self.alpha * self.delta(s)) if self.alpha else v
+        lo, hw = z - arc_v * 0.5 * (self.dt_prev + dt), z % length
+        j = searchsorted_right(loc, hw) - 1
+        rel = np.where(j >= 0, loc[j % len(loc)], loc[-1] - length)
+        c = np.flatnonzero(z - (hw - rel) > lo)
+        if not len(c):
+            return
+        volts = self.wave.volts(self.phi_s + self.psi_of(z[c])) / len(loc)
+        u[c, 2] += E * volts / (MP * C**2) * C / v[c]
+
     def update_ref(self, dt: float) -> None:
+        self.dt_prev = dt
         if self.de_turn_j:
             t_ref = self.cfg.circumference_m / (self.beta * C)
             self.gamma += self.de_turn_j / (MP * C**2) * dt / t_ref
@@ -218,14 +252,16 @@ class Longitudinal:
         return self.z_ref - self.beta0 * C * lab_time
 
     def state(self) -> dict:
-        return dict(gamma=self.gamma, z_ref=self.z_ref)
+        return dict(gamma=self.gamma, z_ref=self.z_ref, dt_prev=self.dt_prev)
 
     def restore(self, state: dict) -> None:
         self.gamma, self.z_ref = float(state["gamma"]), float(state["z_ref"])
+        self.dt_prev = float(state.get("dt_prev", 0.0))
 
     def describe(self) -> dict:
         b = self.bucket() if self.has_rf else None
-        return dict(harmonic=self.h, alpha_c=self.alpha, eta=self.eta, phi_s_rad=self.phi_s,
+        return dict(harmonic=self.h, alpha_c=self.alpha,
+                    rf_locations_m=None if self.cavities is None else self.cavities.tolist(), eta=self.eta, phi_s_rad=self.phi_s,
                     rf_voltage_v=self.cfg.rf_voltage_v, dE_turn_ev=self.de_turn_j / E,
                     qs_small_amplitude=synchrotron_tune(self) if self.has_rf else None,
                     bucket_w_sep=b.w_sep if b else None, bucket_height_delta=b.delta_max if b else None,
