@@ -180,8 +180,9 @@ class Config:
     # is loaded from the 4-D linear lattice with D delta, and a ramp needs ramp_solenoid_follow = 1 (all optics scale with
     # the rigidity). tune/tune_x/tune_y must state the lattice's tunes (used by diagnostics only); gamma_t is not derived.
     arc_lattice: list | None = None
-    thin_kick_solenoid_rotation: bool = False # lattice-error and column-end kicks carried along the solenoid helix to the
-                                              # step midpoint (solenoid_edge_in_drift); False: straight-line position correction
+    thin_kick_solenoid_rotation: bool = True  # lattice-error and column-end kicks carried along the solenoid helix to the
+                                              # step midpoint (solenoid_edge_in_drift); False: the earlier straight-line
+                                              # correction (a step-size error, kept for the bit-identity references)
     solenoid_cell_scale: list | None = None   # field of each straight relative to solenoid_bz_t (protons only; no electrons)
     arc_lattice_cells: list | None = None     # [[cell index, arc], ...]: other arcs in these cells (arcs.arcs_by_cell)
     # The legacy entry-edge treatment adds the fringe kick after the step's Boris rotation, so the kick is not

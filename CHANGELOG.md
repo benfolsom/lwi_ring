@@ -27,7 +27,7 @@ Lattice:
 
 Thin kicks:
 
-- `thin_kick_solenoid_rotation` (default False, the previous behaviour): the lattice-error and column-end kicks are applied
+- `thin_kick_solenoid_rotation` (default True; False is the previous behaviour, which the bit-identity cases pin): the lattice-error and column-end kicks are applied
   at the step midpoint as the kick received at the element and carried along the solenoid helix to the midpoint (rotated
   by the Larmor angle, displaced along the helix) instead of along a straight line. With the solenoid in the half-drifts
   the straight-line correction misdirects each kick by up to the Larmor angle over half a step, differently every turn;

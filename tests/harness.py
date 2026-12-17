@@ -69,7 +69,8 @@ def run_package(name: str, root: Path) -> dict:
     out = driver.OUT / name
     if out.exists():
         shutil.rmtree(out)
-    cfg = driver.Config(**json.loads(json.dumps(config)))
+    # The source versions used the straight-line thin-kick correction; lwi_ring's default is the helix.
+    cfg = driver.Config(**dict(dict(thin_kick_solenoid_rotation=False), **json.loads(json.dumps(config))))
     if entry == "run":
         driver.run(cfg, out)
         return digests(out, entry)
