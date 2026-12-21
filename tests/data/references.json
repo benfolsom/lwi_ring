@@ -1270,7 +1270,7 @@
     },
     "m2diag.jsonl": "42fb79f2de63bb9d9c2ace368fec744c55ba2e30e066eed936495ac945288f03",
     "status": "complete",
-    "turns": "e44864c0a37c8d8283195aa7de2a62a72959790ceccc0817a82a90912e6ae981"
+    "turns": "5e32cd75e16af93547aa522d0099933f4ce6bf83b74a83150248e2d07f0b940b"
    },
    "digests_from": "source copy",
    "entry": "diag",
@@ -1311,7 +1311,8 @@
     "setup_checks.py": "42604cf59168ae40e00987e1a1a6d53f8cd6a80578e1b11f6b905ba90ea67559",
     "stage2_checks.py": "ade64c93c2e3ea2aea6aa594bf73d9b9975e3b4437c3a82db8e98ee5bec4b2c2",
     "tunes.py": "337b37fe93b94d3243b98686e35f6f72c1992a2bf0a7ac5ffe1a4738a2c8eadf"
-   }
+   },
+   "note": "turns: lwi_ring 0.6.0 (survivor-only turns.json rows; this case loses protons). Final particles and m2diag as the source."
   },
   "m2_shaping_diag_slow": {
    "digests": {
@@ -1331,7 +1332,7 @@
     },
     "m2diag.jsonl": "e897a38ab145ca492ca1fec9764e6f52aeccaa365dbe82cc079742e04ec3aade",
     "status": "complete",
-    "turns": "bf48a6170fcf5e19f178e7afdc576bfd1c47939ac7700181f8b01378f755b009"
+    "turns": "a4e72bb96370972b797bdcfb30c07f5748e2ae81522203883c09322d0f68da7f"
    },
    "digests_from": "source copy",
    "entry": "diag",
@@ -1372,7 +1373,8 @@
     "setup_checks.py": "42604cf59168ae40e00987e1a1a6d53f8cd6a80578e1b11f6b905ba90ea67559",
     "stage2_checks.py": "ade64c93c2e3ea2aea6aa594bf73d9b9975e3b4437c3a82db8e98ee5bec4b2c2",
     "tunes.py": "337b37fe93b94d3243b98686e35f6f72c1992a2bf0a7ac5ffe1a4738a2c8eadf"
-   }
+   },
+   "note": "turns: lwi_ring 0.6.0 (survivor-only turns.json rows; this case loses protons). Final particles and m2diag as the source."
   },
   "painted_profile": {
    "digests": {

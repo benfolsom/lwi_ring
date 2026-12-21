@@ -8,8 +8,8 @@ wall feedback, dynamic electron columns, lattice, diagnostics) stays in NumPy/Nu
 
 ```bash
 nvidia-smi                                   # driver installed; note the "CUDA Version" (the driver's maximum, e.g. 12.4)
-git clone --branch v0.12.4 https://github.com/benfolsom/LW_integrator
-git clone --branch v0.3.0  https://github.com/benfolsom/lwi_ring
+git clone --branch v0.12.5 https://github.com/benfolsom/LW_integrator
+git clone --branch v0.6.0  https://github.com/benfolsom/lwi_ring
 python3 -m venv ~/lwi-venv && . ~/lwi-venv/bin/activate      # Python 3.10, 3.11 or 3.12
 pip install -U pip
 pip install -r lwi_ring/requirements_gpu.txt                 # numpy, scipy, numba, cupy-cuda12x[ctk]
@@ -125,6 +125,46 @@ nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x
 ```
 
 They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.1 should need roughly a quarter of that. The log gives the actual figure after an hour.
+
+### Real-arc ring at full intensity (version 0.6.0)
+
+These jobs use the ring with real arcs: 24 cells of a 17.5 m solenoid column and a 6.09 m combined-function arc, 566 m in all,
+tunes 7.38, at the full population of 1.55×10^15 protons in two bunches, with dynamic electron columns, recycling, wall feedback and
+collimation, ramping from 400 MeV towards 2 GeV (the jobs end long before the top of the ramp). They need version 0.6.0 of
+`lwi_ring` (`git fetch --tags && git checkout v0.6.0` in an existing clone) and version 0.12.5 of the LW Integrator. Every command
+below writes the particle coordinates every 50 turns (`--dump-every=50`, about 7 MB per dump at 65 536 particles per bunch).
+
+**First, the 10-turn check (under an hour).** It is the reference job on the GPU in float32:
+
+```bash
+nohup python -m lwi_ring.studyrun examples/arc_za_full_smoke.json arc_za_full_smoke --shape --stop-growth=0.5 --dump-every=5 > arc_za_full_smoke.log 2>&1 &
+```
+
+The same job on a CPU in float64 gives, in the last line of `m2diag.jsonl` (turn 10): `emit4d_betatron_m` 1.0067e-04,
+`mode_emit_m` [1.4784e-04, 1.4935e-04], `delta_rms` 2.2003e-03, `alive_fraction` 1.0. Agreement within about 1% means the GPU
+path and float32 are fine for these jobs; send the log and `m2diag.jsonl` either way before starting the others.
+
+**Then the batch**, side by side (see "Several jobs side by side"; each needs its own `--out-root`), in this order of priority:
+
+| Priority | Example | What it checks | Turns | Steps |
+|---|---|---|---|---|
+| 1 | `arc_za_f100.json`, `arc_za_f105.json` | ring-average compensation 1.00 and 1.05 instead of 0.95 | 300 | 153 600 |
+| 2 | `arc_za_int050.json`, `arc_za_int075.json`, `arc_za_int125.json` | 0.5, 0.75 and 1.25 times the intensity (compensation scaled with it) | 200 | 102 400 |
+| 3 | `arc_za_full_4x.json` | 4 times the macroparticles (262 144 per bunch) | 300 | 153 600 |
+| 3 | `arc_za_full_s1024.json` | half the step (1 024 steps per turn) | 300 | 307 200 |
+| 4 | `arc_g3b_full.json`, `arc_g3b_f105.json` | the 3 GeV ring (7.30 m arcs, 595 m), compensation 0.95 and 1.05 | 400 | 204 800 |
+
+```bash
+for J in arc_za_f100 arc_za_f105 arc_za_int050 arc_za_int075 arc_za_int125 arc_za_full_4x arc_za_full_s1024 arc_g3b_full arc_g3b_f105; do
+  nohup python -m lwi_ring.studyrun examples/$J.json $J --out-root=$LWI_RING_OUT/${J}_root --shape --stop-growth=0.5 --dump-every=50 > $J.log 2>&1 &
+done
+```
+
+Start only as many as there are free cores (one job per core, leaving one or two for the system), in the order of the loop;
+start the rest as jobs finish. The arc transport runs on the CPU (compiled, threaded by Numba): with several jobs side by side keep
+`NUMBA_NUM_THREADS=1` as above. At about 0.3 s per step for the 1x jobs the intensity jobs take 9 h, the compensation and 3 GeV jobs
+13 to 17 h and the half-step job about a day; the 4x job is slower per step. For these jobs, send the `dumps/` folders as well
+(gzip them).
 
 ### Several jobs side by side
 

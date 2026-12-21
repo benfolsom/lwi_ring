@@ -2748,11 +2748,14 @@ def tune_fit(times: np.ndarray, trajectory: np.ndarray, p: dict, bare: float) ->
 
 
 def snapshot(s: Species, cfg: Config) -> dict:
-    x = s.position_m[:, :2]
-    slope = s.momentum_mc[:, :2] / abs(s.momentum_mc[:, 2, None])
+    # moments and halo fractions over the surviving macroparticles only (lost ones keep their coordinates with population 0)
+    alive = s.population > 0
+    x = s.position_m[alive, :2]
+    mom = s.momentum_mc[alive]
+    slope = mom[:, :2] / abs(mom[:, 2, None])
     centered, ps = x - x.mean(axis=0), slope - slope.mean(axis=0)
     xx, pp, xp = np.mean(centered**2, axis=0), np.mean(ps**2, axis=0), np.mean(centered*ps, axis=0)
-    uc = s.momentum_mc[:,:2] - s.momentum_mc[:,:2].mean(axis=0)
+    uc = mom[:,:2] - mom[:,:2].mean(axis=0)
     uu, xu = np.mean(uc**2,axis=0), np.mean(centered*uc,axis=0)
     gamma = np.sqrt(1 + np.sum(s.momentum_mc**2, axis=1))
     r = np.linalg.norm(x, axis=1) / cfg.sigma_m

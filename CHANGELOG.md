@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-18)
+
+GPU jobs on the real-arc ring (`examples/arc_*.json`, README_GPU "Real-arc ring at full intensity"): a 10-turn float32 check
+against the CPU, a compensation scan (ring average 1.00 and 1.05), an intensity scan at 0.5, 0.75 and 1.25 times the full
+population, resolution checks at 4 times the macroparticles and half the step, and the 3 GeV ring at full intensity; all with
+particle dumps.
+
+Fix: the per-bunch rows of `turns.json` (rms sizes, centroids, emittances, halo fractions) included lost macroparticles, which keep
+their coordinates with population 0, so after any loss they could grow without bound. They now use the survivors only; with no
+losses they are unchanged bit for bit. `m2diag.jsonl` was not affected.
 
 Runner diagnostics (`studyrun`; the tracking is unchanged):
 
