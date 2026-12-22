@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-22)
 
 Checkpoint and restart of `driver.run` (`checkpoint_every=N`, `resume=True`; runner: `lwi-ring-run ... --checkpoint-every=N`,
 `--resume`), default off. The whole state carried across turns (particles, dynamic electrons and recycling, wall feedback, RF and
@@ -15,7 +15,8 @@ runs with and without checkpoints differ at round-off level. Not checked on CuPy
 
 GPU jobs with the second-harmonic RF (`examples/arc_ah2_*.json`, README_GPU "Real-arc ring at full intensity with
 second-harmonic RF"): a 10-turn float32 check, the 400-turn job at 1 and 8 times the macroparticles, and an intensity scan at
-0.5, 0.75 and 1.25 times the full population, all with checkpoints. The jobs with compensation 1.05 (`arc_za_f105.json`,
+0.5, 0.75 and 1.25 times the full population, all with checkpoints, run in one command by `run_ah2_batch.py` (the check is compared with the CPU reference
+automatically; the batch continues after a restart and packs the results to send back). The jobs with compensation 1.05 (`arc_za_f105.json`,
 `arc_g3b_f105.json`) were removed.
 
 ## 0.6.0 (2026-12-18)

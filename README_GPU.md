@@ -128,47 +128,42 @@ They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step
 
 ### Real-arc ring at full intensity with second-harmonic RF (version 0.6.1)
 
-These jobs use the ring with real arcs: 24 cells of a 17.5 m solenoid column and a 6.09 m combined-function arc, 566 m in all,
-tunes 7.38, at the full population of 1.55×10^15 protons in two bunches, with dynamic electron columns, recycling, wall feedback and
-collimation, ramping from 400 MeV towards 2 GeV (the jobs end long before the top of the ramp). The RF has a second harmonic and
-a voltage table that keep the momentum spread low; this is the best case found so far. They need version 0.6.1 of `lwi_ring`
-(`git fetch --tags && git checkout v0.6.1` in an existing clone) and version 0.12.5 of the LW Integrator. Every command below
-writes the particle coordinates every 50 turns (`--dump-every=50`, about 7 MB per dump at 65 536 particles per bunch) and a
-checkpoint every 10 turns (`--checkpoint-every=10`, see "Interrupted jobs").
-
-**First, the 10-turn check (under an hour).** It is the reference job on the GPU in float32:
+**In one command.** After the install (section 1; sections 2 and 3 are not needed for this batch), from the folder that holds
+both clones:
 
 ```bash
-nohup python -m lwi_ring.studyrun examples/arc_ah2_smoke.json arc_ah2_smoke --shape --stop-growth=1.5 --dump-every=5 > arc_ah2_smoke.log 2>&1 &
+cd lwi_ring
+. ~/lwi-venv/bin/activate
+nohup python run_ah2_batch.py > ~/ah2_batch.log 2>&1 &
 ```
 
-The same job on a CPU in float64 gives, in the line for turn 10 of `m2diag.jsonl`: `emit4d_betatron_m` 1.0040e-04,
-`mode_emit_m` [1.4787e-04, 1.4990e-04], `delta_rms` 2.0110e-03, `alive_fraction` 1.0. Agreement within about 1% means the GPU
-path and float32 are fine for these jobs; send the log and `m2diag.jsonl` either way before starting the others.
+That is all. The script first runs a 10-turn check (under an hour) and compares it with our CPU result by itself. If the check
+passes, it runs the five jobs below, as many at a time as there are CPU cores minus two (at most five), and when they are all done
+it packs the results into `~/ring_out/RESULTS_ah2.tar.gz`. Please send that file. If the check fails, the script stops within the
+hour and packs the same file; send it then.
 
-**Then the batch**, side by side (see "Several jobs side by side"; each needs its own `--out-root`), in this order of priority:
+* Progress: `~/ring_out/batch_status.txt` (one line per start and finish). The last line says when it is finished and what to send.
+* After a restart or a power cut: run the same three lines again. Finished jobs are skipped and interrupted ones continue from
+  their last checkpoint (at most 10 turns are lost; the result is the same).
+* To stop it: `pkill -f run_ah2_batch.py` (this also stops its jobs). Running the three lines again later continues.
+* It takes about a week in all, most of it the 8x job; the others take about 17 hours each.
+* `python run_ah2_batch.py --jobs 2` runs at most two jobs at a time, if the machine is needed for other things.
 
-| Priority | Example | What it checks | Turns | Steps | Time (at 0.3 s per step) |
-|---|---|---|---|---|---|
-| 1 | `arc_ah2_full.json` | the same job as on our CPU (float64), for 400 turns: float32 over a long run | 400 | 204 800 | about 17 h |
-| 2 | `arc_ah2_8x.json` | 8 times the macroparticles (524 288 per bunch): losses resolved 8 times more finely, and whether the slow growth holds | 400 | 204 800 | several days (slower per step) |
-| 3 | `arc_ah2_int050.json`, `arc_ah2_int075.json`, `arc_ah2_int125.json` | 0.5, 0.75 and 1.25 times the intensity (compensation scaled with it) | 400 | 204 800 | about 17 h each |
+What the jobs are (all 400 turns, 204 800 steps; the ring with real arcs: 24 cells of a 17.5 m solenoid column and a 6.09 m
+combined-function arc, 566 m, tunes 7.38, full population of 1.55×10^15 protons in two bunches, dynamic electron columns,
+recycling, wall feedback and collimation, ramping from 400 MeV; RF with a second harmonic and a voltage table that keep the
+momentum spread low, the best case so far):
 
-```bash
-for J in arc_ah2_full arc_ah2_8x arc_ah2_int050 arc_ah2_int075 arc_ah2_int125; do
-  nohup python -m lwi_ring.studyrun examples/$J.json $J --out-root=$LWI_RING_OUT/${J}_root --shape --stop-growth=1.5 --dump-every=50 --checkpoint-every=10 > $J.log 2>&1 &
-done
-```
+| Priority | Example | What it checks |
+|---|---|---|
+| check | `arc_ah2_smoke.json` | 10 turns: the GPU in float32 against our CPU in float64 |
+| 1 | `arc_ah2_full.json` | the same job as on our CPU, for 400 turns: float32 over a long run |
+| 2 | `arc_ah2_8x.json` | 8 times the macroparticles (524 288 per bunch): losses resolved 8 times more finely, and whether the slow growth holds |
+| 3 | `arc_ah2_int050.json`, `arc_ah2_int075.json`, `arc_ah2_int125.json` | 0.5, 0.75 and 1.25 times the intensity (compensation scaled with it) |
 
-Start only as many as there are free cores (one job per core, leaving one or two for the system), in the order of the loop;
-start the rest as jobs finish. The arc transport runs on the CPU (compiled, threaded by Numba): with several jobs side by side keep
-`NUMBA_NUM_THREADS=1` as above. The CPU work grows with the number of macroparticles, so the 8x job is several times slower per
-step than the others; the log gives its own estimate after the first hour. For these jobs, send the `dumps/` folders as well
-(gzip them).
-
-**Interrupted jobs.** If the machine restarts or a job is stopped, run the same command again with `--resume` added (same
-example, name, `--out-root` and options). The job continues from its last checkpoint (at most 10 turns lost) and gives the same
-result as an uninterrupted run with checkpoints. `checkpoint.json` in the job's folder gives the turn of the last checkpoint.
+Each job writes the particle coordinates every 50 turns (about 7 MB per dump at 65 536 particles per bunch, 56 MB for the 8x job)
+and a checkpoint every 10 turns. The CPU work grows with the number of macroparticles, so the 8x job is several times slower per
+step than the others.
 
 The version 0.6.0 jobs (`arc_za_*.json`, `arc_g3b_full.json`) stay in `examples/` but are superseded by these; the two jobs
 with compensation 1.05 were removed (the CPU runs settled them).
