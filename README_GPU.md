@@ -9,7 +9,7 @@ wall feedback, dynamic electron columns, lattice, diagnostics) stays in NumPy/Nu
 ```bash
 nvidia-smi                                   # driver installed; note the "CUDA Version" (the driver's maximum, e.g. 12.4)
 git clone --branch v0.12.5 https://github.com/benfolsom/LW_integrator
-git clone --branch v0.6.1  https://github.com/benfolsom/lwi_ring
+git clone --branch v0.6.2  https://github.com/benfolsom/lwi_ring
 python3 -m venv ~/lwi-venv && . ~/lwi-venv/bin/activate      # Python 3.10, 3.11 or 3.12
 pip install -U pip
 pip install -r lwi_ring/requirements_gpu.txt                 # numpy, scipy, numba, cupy-cuda12x[ctk]
@@ -126,7 +126,7 @@ nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x
 
 They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.1 should need roughly a quarter of that. The log gives the actual figure after an hour.
 
-### Real-arc ring at full intensity with second-harmonic RF (version 0.6.1)
+### Real-arc ring at full intensity with second-harmonic RF (version 0.6.2)
 
 **In one command.** After the install (section 1; sections 2 and 3 are not needed for this batch), from the folder that holds
 both clones:
@@ -147,7 +147,10 @@ hour and packs the same file; send it then.
   their last checkpoint (at most 10 turns are lost; the result is the same).
 * To stop it: `pkill -f run_ah2_batch.py` (this also stops its jobs). Running the three lines again later continues.
 * It takes about a week in all, most of it the 8x job; the others take about 17 hours each.
-* `python run_ah2_batch.py --jobs 2` runs at most two jobs at a time, if the machine is needed for other things.
+* CPU use: each job also uses a share of the free cores as threads for the arc transport (at most 4 per job; the script
+  leaves two cores free in all). The result does not depend on it.
+* `python run_ah2_batch.py --jobs 2 --threads 1` runs at most two jobs at a time with one thread each, if the machine is needed
+  for other things.
 
 What the jobs are (all 400 turns, 204 800 steps; the ring with real arcs: 24 cells of a 17.5 m solenoid column and a 6.09 m
 combined-function arc, 566 m, tunes 7.38, full population of 1.55×10^15 protons in two bunches, dynamic electron columns,

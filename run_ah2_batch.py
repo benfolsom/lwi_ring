@@ -8,7 +8,8 @@ this one. It
 
 1. runs the 10-turn check (examples/arc_ah2_smoke.json, under an hour) and compares turn 10 with the CPU float64 reference; if
    the check fails it packs the results and stops;
-2. runs the five jobs of the batch, N at a time (default: the number of CPU cores minus 2, at most 5), each with checkpoints;
+2. runs the five jobs of the batch, N at a time (default: the number of CPU cores minus 2, at most 5), each with checkpoints and
+   a share of the free cores as CPU threads (at most 4 per job; --threads sets it);
 3. packs everything to send back into DIR/RESULTS_ah2.tar.gz.
 
 Run it again after a restart or an interruption: finished jobs are skipped, interrupted ones continue from their last checkpoint.
@@ -52,15 +53,25 @@ def state(out: Path, name: str) -> str:
     return "resumable" if (d / "checkpoint.json").exists() else "new"
 
 
-def start(out: Path, name: str, extra: list[str]) -> subprocess.Popen:
+def threads(name: str, a) -> int:
+    """Numba threads for a job (the arc transport; results do not depend on it): a share of the free cores, at most 4; the 8x job,
+    the longest, takes the cores the others leave, also at most 4."""
+    if a.threads:
+        return a.threads
+    free = max(1, (os.cpu_count() or 3) - 2)
+    share = max(1, min(4, free // a.jobs))
+    return max(share, min(4, free - (a.jobs - 1) * share)) if name == "arc_ah2_8x" else share
+
+
+def start(out: Path, name: str, extra: list[str], n_threads: int = 1) -> subprocess.Popen:
     resume = state(out, name) == "resumable"
     cmd = [sys.executable, "-m", "lwi_ring.studyrun", str(HERE / "examples" / f"{name}.json"), name, *extra,
            f"--out-root={out / (name + '_root')}", *OPTIONS, f"--dump-every={DUMP_EVERY.get(name, 50)}"] + (["--resume"] if resume else [])
     log = open(out / f"{name}.log", "a")
     log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {'resume' if resume else 'start'}: {' '.join(cmd)}\n")
     log.flush()
-    say(out, f"{'resume' if resume else 'start'} {name}")
-    return subprocess.Popen(cmd, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, env=ENV)
+    say(out, f"{'resume' if resume else 'start'} {name} ({n_threads} thread{'s' if n_threads > 1 else ''})")
+    return subprocess.Popen(cmd, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, env=dict(ENV, NUMBA_NUM_THREADS=str(n_threads)))
 
 
 def say(out: Path, text: str) -> None:
@@ -107,6 +118,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--jobs", type=int, default=max(1, min(len(BATCH), (os.cpu_count() or 3) - 2)))
     p.add_argument("--out", type=Path, default=Path(os.environ.get("LWI_RING_OUT", Path.home() / "ring_out")))
+    p.add_argument("--threads", type=int, default=0, help="CPU threads per job (default: a share of the free cores, at most 4)")
     p.add_argument("--extra", action="append", default=[], metavar="KEY=VALUE")
     p.add_argument("--skip-check", action="store_true")
     a = p.parse_args()
@@ -151,7 +163,7 @@ def run_batch(out, a, todo, running, attempts, failed) -> None:
         while todo and len(running) < a.jobs:
             n = todo.pop(0)
             attempts[n] += 1
-            running[n] = start(out, n, a.extra)
+            running[n] = start(out, n, a.extra, threads(n, a))
         time.sleep(30)
         for n, proc in list(running.items()):
             if proc.poll() is None:

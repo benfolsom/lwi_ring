@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 (2026-12-22)
+
+`run_ah2_batch.py` gives each job a share of the free cores as Numba threads for the arc transport (at most 4 per job, two
+cores left free in all; `--threads N` sets it). The 8x job of the batch ran about 10% faster with 4 threads than with 1 on an
+Apple M5; the results do not depend on the thread count.
+
 ## 0.6.1 (2026-12-22)
 
 Checkpoint and restart of `driver.run` (`checkpoint_every=N`, `resume=True`; runner: `lwi-ring-run ... --checkpoint-every=N`,
