@@ -9,7 +9,7 @@ wall feedback, dynamic electron columns, lattice, diagnostics) stays in NumPy/Nu
 ```bash
 nvidia-smi                                   # driver installed; note the "CUDA Version" (the driver's maximum, e.g. 12.4)
 git clone --branch v0.12.5 https://github.com/benfolsom/LW_integrator
-git clone --branch v0.6.2  https://github.com/benfolsom/lwi_ring
+git clone --branch v0.6.3  https://github.com/benfolsom/lwi_ring
 python3 -m venv ~/lwi-venv && . ~/lwi-venv/bin/activate      # Python 3.10, 3.11 or 3.12
 pip install -U pip
 pip install -r lwi_ring/requirements_gpu.txt                 # numpy, scipy, numba, cupy-cuda12x[ctk]
@@ -126,7 +126,7 @@ nohup python -m lwi_ring.studyrun examples/leading_4x_q838_s2048.json leading_4x
 
 They have 102 400 and 204 800 steps; with version 0.3.0, at about 3.5 s per step, that was about 4 and 8 days; version 0.4.1 should need roughly a quarter of that. The log gives the actual figure after an hour.
 
-### Real-arc ring at full intensity with second-harmonic RF (version 0.6.2)
+### Real-arc ring at full intensity with second-harmonic RF (version 0.6.3)
 
 **In one command.** After the install (section 1; sections 2 and 3 are not needed for this batch), from the folder that holds
 both clones:
@@ -138,15 +138,15 @@ nohup python run_ah2_batch.py > ~/ah2_batch.log 2>&1 &
 ```
 
 That is all. The script first runs a 10-turn check (under an hour) and compares it with our CPU result by itself. If the check
-passes, it runs the five jobs below, as many at a time as there are CPU cores minus two (at most five), and when they are all done
-it packs the results into `~/ring_out/RESULTS_ah2.tar.gz`. Please send that file. If the check fails, the script stops within the
-hour and packs the same file; send it then.
+passes, it runs the twelve jobs below, as many at a time as there are CPU cores minus two (and at most one per 2 GB of RAM above
+4 GB), the two 8x jobs first, and when they are all done it packs the results into `~/ring_out/RESULTS_ah2.tar.gz`. Please send
+that file. If the check fails, the script stops within the hour and packs the same file; send it then.
 
 * Progress: `~/ring_out/batch_status.txt` (one line per start and finish). The last line says when it is finished and what to send.
 * After a restart or a power cut: run the same three lines again. Finished jobs are skipped and interrupted ones continue from
   their last checkpoint (at most 10 turns are lost; the result is the same).
 * To stop it: `pkill -f run_ah2_batch.py` (this also stops its jobs). Running the three lines again later continues.
-* It takes about a week in all, most of it the 8x job; the others take about 17 hours each.
+* It takes up to a week in all, set by the two 8x jobs (about 2.5 days each on an Apple M5); the others take 9 to 17 hours each.
 * CPU use: each job also uses a share of the free cores as threads for the arc transport (at most 4 per job; the script
   leaves two cores free in all). The result does not depend on it.
 * `python run_ah2_batch.py --jobs 2 --threads 1` runs at most two jobs at a time with one thread each, if the machine is needed
@@ -157,15 +157,19 @@ combined-function arc, 566 m, tunes 7.38, full population of 1.55×10^15 protons
 recycling, wall feedback and collimation, ramping from 400 MeV; RF with a second harmonic and a voltage table that keep the
 momentum spread low, the best case so far):
 
-| Priority | Example | What it checks |
-|---|---|---|
-| check | `arc_ah2_smoke.json` | 10 turns: the GPU in float32 against our CPU in float64 |
-| 1 | `arc_ah2_full.json` | the same job as on our CPU, for 400 turns: float32 over a long run |
-| 2 | `arc_ah2_8x.json` | 8 times the macroparticles (524 288 per bunch): losses resolved 8 times more finely, and whether the slow growth holds |
-| 3 | `arc_ah2_int050.json`, `arc_ah2_int075.json`, `arc_ah2_int125.json` | 0.5, 0.75 and 1.25 times the intensity (compensation scaled with it) |
+| Example | What it checks |
+|---|---|
+| `arc_ah2_smoke.json` | the check: 10 turns, the GPU in float32 against our CPU in float64 |
+| `arc_ah2_8x.json` | 8 times the macroparticles (524 288 per bunch): losses resolved 8 times more finely, and whether the slow growth holds |
+| `arc_agh2_8x.json` | the same for the variant with shorter gaps at the column ends (better electron coverage) |
+| `arc_ah2_full.json`, `arc_agh2_full.json` | both at the standard resolution; `arc_ah2_full` is the same job as on our CPU, so it also checks float32 over a long run |
+| `arc_ah2_int050.json`, `arc_ah2_int075.json`, `arc_ah2_int125.json` | 0.5, 0.75 and 1.25 times the intensity (compensation scaled with it) |
+| `arc_ah2_seed711.json`, `arc_ah2_seed712.json` | other random seeds for the particles: the spread of the growth rate by chance |
+| `arc_ah2_4x.json` | 4 times the macroparticles, between the 1x and 8x jobs |
+| `arc_ah2_f090.json`, `arc_ah2_f100.json` | compensation 0.90 (scaled with energy, as for 0.95) and 1.00 (constant) at injection |
 
-Each job writes the particle coordinates every 50 turns (about 7 MB per dump at 65 536 particles per bunch, 56 MB for the 8x job)
-and a checkpoint every 10 turns. The CPU work grows with the number of macroparticles, so the 8x job is several times slower per
+Each job writes the particle coordinates every 50 turns (about 7 MB per dump at 65 536 particles per bunch, 56 MB for the 8x jobs, 28 MB for the 4x job)
+and a checkpoint every 10 turns. The CPU work grows with the number of macroparticles, so the 8x jobs are several times slower per
 step than the others.
 
 The version 0.6.0 jobs (`arc_za_*.json`, `arc_g3b_full.json`) stay in `examples/` but are superseded by these; the two jobs

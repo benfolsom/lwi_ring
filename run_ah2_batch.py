@@ -8,7 +8,7 @@ this one. It
 
 1. runs the 10-turn check (examples/arc_ah2_smoke.json, under an hour) and compares turn 10 with the CPU float64 reference; if
    the check fails it packs the results and stops;
-2. runs the five jobs of the batch, N at a time (default: the number of CPU cores minus 2, at most 5), each with checkpoints and
+2. runs the twelve jobs of the batch, N at a time (default: the number of CPU cores minus 2), each with checkpoints and
    a share of the free cores as CPU threads (at most 4 per job; --threads sets it);
 3. packs everything to send back into DIR/RESULTS_ah2.tar.gz.
 
@@ -31,7 +31,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SMOKE = "arc_ah2_smoke"
-BATCH = ["arc_ah2_full", "arc_ah2_8x", "arc_ah2_int050", "arc_ah2_int075", "arc_ah2_int125"]   # in order of priority
+# Started in this order; the two 8x jobs, the longest, first.
+BATCH = ["arc_ah2_8x", "arc_agh2_8x", "arc_ah2_full", "arc_agh2_full", "arc_ah2_int050", "arc_ah2_int075", "arc_ah2_int125",
+         "arc_ah2_seed711", "arc_ah2_seed712", "arc_ah2_4x", "arc_ah2_f090", "arc_ah2_f100"]
 OPTIONS = ["--shape", "--stop-growth=1.5", "--checkpoint-every=10"]
 DUMP_EVERY = {SMOKE: 5}                                   # all others 50
 # Turn 10 of the same job on a CPU in float64 (lwi_ring 0.6.0+, Apple M5): emit4d_betatron_m, mode_emit_m, delta_rms.
@@ -40,6 +42,15 @@ REFERENCE = {"turn": 10, "emit4d_betatron_m": 1.0040012897198999e-04,
 TOLERANCE = 0.02                                          # relative; float32 against float64 agreed within 1% on earlier jobs
 SEND = {"m2diag.jsonl", "turns.json", "summary.json", "provenance.json", "progress.json", "stop.json", "abort.json",
         "wallfb.jsonl", "collimation_summary.json", "collimation.jsonl", "checkpoint.json"}
+
+
+def MAX_JOBS_BY_MEMORY() -> int:
+    """One job per 2 GB of RAM after 4 GB for the system (measured: about 1.3 GB per 1x job, 2.2 GB per 8x job)."""
+    try:
+        total_gb = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return len(BATCH)
+    return max(1, int((total_gb - 4) // 2))
 
 
 def job_dir(out: Path, name: str) -> Path:
@@ -54,13 +65,16 @@ def state(out: Path, name: str) -> str:
 
 
 def threads(name: str, a) -> int:
-    """Numba threads for a job (the arc transport; results do not depend on it): a share of the free cores, at most 4; the 8x job,
-    the longest, takes the cores the others leave, also at most 4."""
+    """Numba threads for a job (the arc transport; results do not depend on it): a share of the free cores, at most 4; the 8x jobs,
+    the longest, share the cores the others leave, also at most 4 each."""
     if a.threads:
         return a.threads
     free = max(1, (os.cpu_count() or 3) - 2)
     share = max(1, min(4, free // a.jobs))
-    return max(share, min(4, free - (a.jobs - 1) * share)) if name == "arc_ah2_8x" else share
+    if not name.endswith("_8x"):
+        return share
+    n8 = min(a.jobs, sum(n.endswith("_8x") for n in BATCH))
+    return max(share, min(4, share + (free - a.jobs * share) // n8))
 
 
 def start(out: Path, name: str, extra: list[str], n_threads: int = 1) -> subprocess.Popen:
@@ -116,7 +130,7 @@ def pack(out: Path) -> Path:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--jobs", type=int, default=max(1, min(len(BATCH), (os.cpu_count() or 3) - 2)))
+    p.add_argument("--jobs", type=int, default=max(1, min(len(BATCH), (os.cpu_count() or 3) - 2, MAX_JOBS_BY_MEMORY())))
     p.add_argument("--out", type=Path, default=Path(os.environ.get("LWI_RING_OUT", Path.home() / "ring_out")))
     p.add_argument("--threads", type=int, default=0, help="CPU threads per job (default: a share of the free cores, at most 4)")
     p.add_argument("--extra", action="append", default=[], metavar="KEY=VALUE")

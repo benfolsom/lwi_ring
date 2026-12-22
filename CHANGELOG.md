@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3 (2026-12-22)
+
+Seven more jobs in `run_ah2_batch.py` (twelve in all, the two 8x jobs started first): the variant with shorter gaps at the
+column ends (`arc_agh2_full.json`, `arc_agh2_8x.json`), two more particle seeds, 4 times the macroparticles, and compensation
+0.90 and 1.00 at injection, all with the second-harmonic RF. At most one job per 2 GB of RAM above 4 GB runs at a time.
+
 ## 0.6.2 (2026-12-22)
 
 `run_ah2_batch.py` gives each job a share of the free cores as Numba threads for the arc transport (at most 4 per job, two
