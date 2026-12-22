@@ -1,15 +1,15 @@
 {
  "energy_mev": 400.0,
- "circumference_m": 595.2844706680721,
+ "circumference_m": 566.2099737113415,
  "population": 1552310135480894.5,
  "eta": null,
  "harmonic": 2,
  "duty": 0.3,
- "sigma_m": 0.030694920906104563,
+ "sigma_m": 0.03,
  "tune": 7.38,
  "tune_x": 7.38,
  "tune_y": 7.38,
- "particles_per_bunch": 65536,
+ "particles_per_bunch": 524288,
  "grid": [
   96,
   96,
@@ -48,7 +48,7 @@
  "error_dipole_rms_rad": 7e-05,
  "error_seed": 105,
  "straight_length_m": 17.5,
- "arc_length_m": 7.30351961116967,
+ "arc_length_m": 6.092082237972562,
  "straight_focus_ratio": 1.0,
  "solenoid_bz_t": 0.3489961637143074,
  "solenoid_polarity": "alternating",
@@ -65,13 +65,13 @@
  "proton_xi_y": 0.0,
  "hminus_xi_x": 0.0,
  "hminus_xi_y": 0.0,
- "gamma_t": 10.890637119489469,
+ "gamma_t": 10.992333754882885,
  "rf_voltage_v": 40000.0,
  "rf_harmonic": null,
  "rf_phase_s_deg": 0.0,
  "rf_h2_ratio": 2,
- "rf_h2_voltage_v": 0.0,
- "rf_h2_phase_deg": 0.0,
+ "rf_h2_voltage_v": 13445.52025939589,
+ "rf_h2_phase_deg": 123.70195110863506,
  "rf_dE_turn_ev": null,
  "rf_fill": 0.6,
  "rf_rms_psi_rad": 0.8,
@@ -83,7 +83,7 @@
  "solenoid_edge_rotation": false,
  "solenoid_edge_in_drift": true,
  "column_sections": "straights",
- "column_local_fraction": 1.3900930462266154,
+ "column_local_fraction": 1.3221990257480873,
  "column_follow_orbit": true,
  "column_sigma_follow": true,
  "column_profile": "gaussian",
@@ -98,23 +98,39 @@
  "injection_paint_sigma_ratio": 0.2,
  "injection_paint_phase_deg": 0.0,
  "start_on_closed_orbit": true,
- "ramp_final_energy_mev": 3000.0,
+ "ramp_final_energy_mev": 2000.0,
  "ramp_time_s": 0.02,
  "ramp_shape": "sine",
- "rf_programme": "min_phase",
+ "rf_programme": "table",
  "rf_phase_max_deg": 20.0,
- "rf_voltage_table": null,
- "ramp_comp_programme": "table",
- "ramp_comp_table": [
+ "rf_voltage_table": [
   [
-   0.0,
-   1.05
+   0,
+   1.0
   ],
   [
-   1.0,
-   1.05
+   0.0004,
+   1.3132633663532198
+  ],
+  [
+   0.0007,
+   1.9589198800595629
+  ],
+  [
+   0.001,
+   2.2765694984648928
+  ],
+  [
+   0.0013,
+   4.835862764753427
+  ],
+  [
+   0.0016,
+   3.207785882267378
   ]
  ],
+ "ramp_comp_programme": "taper",
+ "ramp_comp_table": null,
  "ramp_comp_n_unc0": 77615506774044.73,
  "ramp_comp_n_design": 1552310135480894.5,
  "ramp_comp_scaling": "adiabatic",
@@ -228,29 +244,29 @@
  "coll_elements": [
   {
    "name": "primary",
-   "s_m": 21.15176,
+   "s_m": 20.546041,
    "kind": "primary",
-   "radius_m": 0.1983,
+   "radius_m": 0.196,
    "material": "tungsten",
    "thickness_m": 0.00017
   },
   {
    "name": "secondary_0",
-   "s_m": 25.757478,
+   "s_m": 24.546041,
    "kind": "secondary",
-   "radius_m": 0.1635
+   "radius_m": 0.162
   },
   {
    "name": "secondary_1",
-   "s_m": 45.955279,
+   "s_m": 44.138123,
    "kind": "secondary",
-   "radius_m": 0.2071
+   "radius_m": 0.206
   },
   {
    "name": "secondary_2",
-   "s_m": 70.758799,
+   "s_m": 67.730206,
    "kind": "secondary",
-   "radius_m": 0.2079
+   "radius_m": 0.206
   }
  ],
  "coll_arc_aperture_m": 0.25,
@@ -273,9 +289,9 @@
   ],
   [
    "cf",
-   1.1133799027924176,
-   -0.10093727891288935,
-   0.058784828777343257,
+   0.8105205594931405,
+   -0.14718697946943776,
+   0.08075038465491419,
    0.0
   ],
   [
@@ -301,9 +317,9 @@
   ],
   [
    "cf",
-   1.1133799027924176,
-   0.3141180331455235,
-   0.058784828777343257,
+   0.8105205594931405,
+   0.47329315268788985,
+   0.08075038465491419,
    0.0
   ],
   [
@@ -315,9 +331,9 @@
   ],
   [
    "cf",
-   1.1133799027924176,
-   -0.3175785864937782,
-   0.058784828777343257,
+   0.8105205594931405,
+   -0.4798136718998037,
+   0.08075038465491419,
    0.0
   ],
   [
@@ -343,9 +359,9 @@
   ],
   [
    "cf",
-   1.1133799027924176,
-   0.09748720755717592,
-   0.058784828777343257,
+   0.8105205594931405,
+   0.14066623579138307,
+   0.08075038465491419,
    0.0
   ],
   [

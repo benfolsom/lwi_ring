@@ -9,6 +9,14 @@ atomically every N turns; on resume the journals (`*.jsonl`) are cut back to the
 uninterrupted one bit for bit (tests/test_bitid.py::test_checkpoint_restart; also checked on a reduced real-arc, second-harmonic,
 ramped configuration, including a kill partway through a turn). A restart refuses a different configuration (except `turns`,
 `wall_limit_s`, `cpu_threads`) or different code.
+On the MLX backend a restarted run also reproduces the uninterrupted run with checkpoints bit for bit, but writing
+checkpoints changes the rounding there (relative 2×10^-9 after the first turn, 3×10^-6 by turn 3 in a reduced real-arc case), so
+runs with and without checkpoints differ at round-off level. Not checked on CuPy.
+
+GPU jobs with the second-harmonic RF (`examples/arc_ah2_*.json`, README_GPU "Real-arc ring at full intensity with
+second-harmonic RF"): a 10-turn float32 check, the 400-turn job at 1 and 8 times the macroparticles, and an intensity scan at
+0.5, 0.75 and 1.25 times the full population, all with checkpoints. The jobs with compensation 1.05 (`arc_za_f105.json`,
+`arc_g3b_f105.json`) were removed.
 
 ## 0.6.0 (2026-12-18)
 
