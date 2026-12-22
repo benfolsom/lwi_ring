@@ -47,3 +47,20 @@ def test_unified_resets_alias(output_root, monkeypatch):
     alias.pop("dyn_resets")
     monkeypatch.setitem(cases.ALL_CASES, "m2_resets_alias", (src, entry, alias, script, flags))
     assert harness.run_package("m2_resets_alias", output_root) == ref["digests"]
+
+
+@pytest.mark.parametrize("name", ["wallfb_noise", "remedy_track"])
+def test_checkpoint_restart(name, output_root):
+    """driver.run checkpoints: 2 turns uninterrupted == 1 turn with a checkpoint, then resumed to 2 turns (diagnostics included)."""
+    from lwi_ring import driver, studyrun
+    source, entry, config, script, flags = harness.ALL_CASES[name]
+    cfg = lambda turns: driver.Config(**dict(dict(thin_kick_solenoid_rotation=False), **dict(json.loads(json.dumps(config)), turns=turns)))
+    opts = dict(shape=script in ("runner_dynprof.py", "runner_wallfb.py"), every=4)
+    whole, split = driver.OUT / f"{name}_whole", driver.OUT / f"{name}_split"
+    r = studyrun.run_case(cfg(2), whole, **opts)
+    studyrun.run_case(cfg(1), split, checkpoint_every=1, **opts)
+    s = studyrun.run_case(cfg(2), split, resume=True, **opts)
+    assert r["status"] == s["status"] == "complete"
+    assert harness.digests(whole, "diag") == harness.digests(split, "diag")
+    for journal in sorted(whole.glob("*.jsonl")):
+        assert journal.read_bytes() == (split / journal.name).read_bytes(), journal.name

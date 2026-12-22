@@ -19,8 +19,10 @@ import json
 import math
 import os
 from pathlib import Path
+import pickle
 import sys
 import time
+import types
 
 import numpy as np
 from scipy import constants, fft
@@ -1842,6 +1844,19 @@ class RingFields:
             self.spacing = np.asarray([self.spacing[0], self.spacing[1], self.cfg.circumference_m * gamma / self.cfg.grid[2]])
             self.build_kernel()
 
+    def checkpoint_state(self) -> dict:
+        """The mutable state carried across steps (checkpoints of run): last boundary and core rows, RF z shift, the ramp's
+        reference gamma of the step and the gamma / grid spacing of the present Green function (the spectra are rebuilt from them)."""
+        return dict(last_boundary=self.last_boundary, last_core=self.last_core, z_shift=self.z_shift, gamma_now=self.gamma_now,
+                    beta_now=self.beta_now, kernel_gamma=self.kernel_gamma, spacing=np.array(self.spacing))
+
+    def restore_state(self, state: dict) -> None:
+        rebuild = state["kernel_gamma"] != self.kernel_gamma or not np.array_equal(state["spacing"], self.spacing)
+        for key, value in state.items():
+            setattr(self, key, value)
+        if rebuild:
+            self.build_kernel()
+
     def rfft(self, a: object, shape: tuple | None = None) -> object:
         if self.cfg.backend == "cpu":
             return fft.rfftn(a, s=shape, workers=self.cfg.cpu_threads)
@@ -2800,13 +2815,239 @@ def drift_beam(s: Species, role: str, h: float, lon, track, arcs=None) -> None:
         s.position_m += h * velocity(s)
 
 
+# ---- checkpoint and restart of run (checkpoint_every / resume) -----------------------------------------------------------------------
+CHECKPOINT_FORMAT = 1
+
+
+class CheckpointError(RuntimeError):
+    """A checkpoint that cannot be written, or a restart that is refused (not a ValueError: runners report those as aborts)."""
+
+CHECKPOINT_NAME = "checkpoint.pkl"
+# Config fields that may differ on restart: the run length, the wall-clock bound and the CPU thread count (the threaded kernels give
+# the serial results bit for bit, see parallel.py). Any other difference is refused.
+RESTART_MAY_CHANGE = ("turns", "wall_limit_s", "cpu_threads")
+# The state of run() carried from one turn to the next, saved at the end of a turn (after the record, the turn hook, the
+# injection births and the reset of the per-turn ledgers) and restored before the first step of the next turn:
+#   beams          every Species (protons, H-minus, dynamic electrons): position_m, momentum_mc, population, source_charge_c,
+#                  alive, and the extra attributes (paint_batch / paint_state / paint_weight, delta, proton_name, ...);
+#   meta, p        the per-beam info (slice_id, design_z_m, ...) and the physics dict the components share;
+#   protons, partners, landau   the proton list, the electrons paired with each proton bunch (collimation), the Landau terms;
+#   dyn            DynamicColumns (edyn_columns): electron birth / reset / recentring state, the Recycler (recycled electrons,
+#                  stored sets, moments) and the recirculation (recirc.py), with all their random generators;
+#   wfb            WallFeedback: pickup tables T1/T2/B1/B2/N1/N2/cnt/last/npass, lam_pk, the per-turn stats, the ramp gains
+#                  (vb, gamma, sp2, k1, k2, filter kernel, shift), its generator;
+#   lens, errors, cends, track, arcs, orbit_ref   rigid columns (and their ColumnDrift centroids, flux sigma, recentring
+#                  stations, delay lines and generator), lattice errors, column ends, racetrack (with the ramp's set_ramp
+#                  values and the match), the real arcs (reference gamma / beta of the ramp), the closed orbit;
+#   damper         Damper: pickup history, delay slots, statistics, its generator;
+#   coll           Collimation: loss tallies (cumulative and of the turn), loss bins, primary passes, initial populations, the
+#                  pending events, the ramp-rebuilt foil physics, its generator;
+#   lon            Longitudinal: reference phase / energy / time and RF programme state;
+#   ramp           Ramp: lab time, gamma / beta, compensation programme, measured column sigma, the scales applied to the
+#                  other components (it holds the same lon, track, lens and dyn objects);
+#   solver         RingFields.checkpoint_state(): z shift, gamma of the step, kernel gamma and spacing (the Green function is
+#                  rebuilt from them), last boundary / core rows; the solver itself and the backend are rebuilt, not saved;
+#   dt, initial, turn_positions, collective_impulse, tracker_indices, trace, times, lab_times   the step, the per-turn ledgers
+#                  and the rolling two-turn tune window of the records;
+#   records, initial_energy, previous_energy, core_samples, boundary_max, timings   the turns.json rows and their running terms;
+#   hook           hook_state.checkpoint_state() (studyrun's ColumnDiagnostics: sample counter, accumulators, initial emittance);
+#   journals       the byte length of every NAME/*.jsonl (boundary, wallfb, collimation, m2diag): on restart each is cut back to
+#                  it, so rows are neither lost nor duplicated (files rewritten whole, turns.json and collimation_summary.json,
+#                  are rewritten from the restored state).
+# The objects are pickled together (one memo: shared references stay shared); Config, the solver and the backend are pickled as
+# references to the fresh objects of the restarted run. Generators are numpy Generators held by the components (no global
+# random state is used), so their states are part of the pickle.
+CHECKPOINT_KEYS = ("beams", "meta", "p", "protons", "partners", "landau", "dyn", "wfb", "lens", "errors", "cends", "track", "arcs",
+                   "orbit_ref", "damper", "coll", "lon", "ramp", "dt", "initial", "turn_positions", "collective_impulse",
+                   "tracker_indices", "trace", "lab_times", "times", "records", "timings", "core_samples", "boundary_max",
+                   "initial_energy", "previous_energy")
+
+
+# Local functions held by the components that are pure functions of the Config (built once in a constructor, never reassigned, closing
+# over nothing that changes): pickled as references to the same attribute of the restarted run's freshly built components. Any other
+# local function in the state refuses the checkpoint.
+PURE_CLOSURES = ("momentum_programme.<locals>.gamma_at", "momentum_programme.<locals>.gamma_table")
+_WALK_SKIP = ("records", "timings", "trace", "times", "initial", "turn_positions", "collective_impulse", "tracker_indices")
+_LEAVES = (np.ndarray, np.generic, str, bytes, int, float, complex, bool, type(None), Path)
+
+
+def _closures(roots: dict) -> dict:
+    """{path: function} of the local functions reachable from roots through lwi_ring objects, dicts, lists and tuples (first path
+    in a deterministic walk; the same walk over the restarted run's fresh objects finds them under the same paths)."""
+    found, seen = {}, set()
+
+    def visit(obj, path):
+        if isinstance(obj, _LEAVES) or id(obj) in seen:
+            return
+        if isinstance(obj, types.FunctionType):
+            if "<locals>" in obj.__qualname__:
+                found.setdefault(path, obj)
+            return
+        seen.add(id(obj))
+        if isinstance(obj, dict):
+            items = obj.items()
+        elif isinstance(obj, (list, tuple)):
+            items = enumerate(obj)
+        elif type(obj).__module__.startswith("lwi_ring") and hasattr(obj, "__dict__"):
+            items = vars(obj).items()
+        else:
+            return
+        for key, value in list(items):
+            if isinstance(key, (str, int)):
+                visit(value, path + (key,))
+
+    for key, value in roots.items():
+        if key not in _WALK_SKIP:
+            visit(value, (key,))
+    return found
+
+
+def code_fingerprints() -> dict:
+    return dict(lwi_ring={f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(HERE.glob("*.py"))}, core=core_hashes())
+
+
+class _CheckpointPickler(pickle.Pickler):
+    """Pickles the shared objects (Config, solver, backend) as references, resolved to the restarted run's own objects."""
+
+    def __init__(self, stream, shared: dict, closures: dict):
+        super().__init__(stream, protocol=pickle.HIGHEST_PROTOCOL)
+        self.shared = {id(v): k for k, v in shared.items() if v is not None}
+        self.closures = {id(f): path for path, f in closures.items()}
+
+    def persistent_id(self, obj):
+        key = self.shared.get(id(obj))
+        if key is not None:
+            return key
+        if isinstance(obj, types.FunctionType) and "<locals>" in obj.__qualname__:
+            path = self.closures.get(id(obj))
+            if obj.__qualname__ not in PURE_CLOSURES or path is None:
+                raise CheckpointError(f"checkpoint: the state holds the local function {obj.__module__}.{obj.__qualname__}, which is "
+                                      "not known to be a pure function of the Config (driver.PURE_CLOSURES); restart is not "
+                                      "supported for this configuration: run without checkpoint_every")
+            return ("closure", path)
+        return None
+
+
+class _CheckpointUnpickler(pickle.Unpickler):
+    def __init__(self, stream, shared: dict, closures: dict):
+        super().__init__(stream)
+        self.shared, self.closures = shared, closures
+
+    def persistent_load(self, pid):
+        if isinstance(pid, tuple):
+            if pid[1] not in self.closures:
+                raise CheckpointError(f"resume: the restarted run has no function at {pid[1]}")
+            return self.closures[pid[1]]
+        return self.shared[pid]
+
+
+def _journal_sizes(directory: Path) -> dict:
+    sizes = {}
+    for path in sorted(directory.glob("*.jsonl")):
+        with path.open("rb") as stream:
+            os.fsync(stream.fileno())
+            sizes[path.name] = os.fstat(stream.fileno()).st_size
+    return sizes
+
+
+def _fsync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_checkpoint(directory: Path, header: dict, state: dict, shared: dict, closures: dict) -> None:
+    """Atomic: the checkpoint is written to a temporary file, synced, then renamed over the previous one (a kill mid-write leaves the
+    previous checkpoint intact). The header is a plain pickle ahead of the state, so it is checked before any object is rebuilt."""
+    temp = directory / (CHECKPOINT_NAME + ".tmp")
+    with temp.open("wb") as stream:
+        pickle.dump(header, stream, protocol=pickle.HIGHEST_PROTOCOL)
+        try:
+            _CheckpointPickler(stream, shared, closures).dump(state)
+        except (pickle.PicklingError, TypeError, AttributeError) as error:
+            raise CheckpointError(f"checkpoint: the run state cannot be saved ({error}); run without checkpoint_every") from error
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(directory / CHECKPOINT_NAME)
+    _fsync_directory(directory)
+    save(directory / "checkpoint.json", {k: header[k] for k in ("format", "turn", "step", "elapsed_s", "journals")})
+
+
+def read_checkpoint_header(directory: Path, cfg: Config) -> dict:
+    path = directory / CHECKPOINT_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"resume: no checkpoint {path} (the run was not started with checkpoints, or has none yet)")
+    with path.open("rb") as stream:
+        header = pickle.load(stream)
+    if header.get("format") != CHECKPOINT_FORMAT:
+        raise CheckpointError(f"resume: checkpoint format {header.get('format')}, this code reads {CHECKPOINT_FORMAT}")
+    saved, now = header["config"], json.loads(json.dumps(asdict(cfg)))
+    changed = sorted(k for k in set(saved) | set(now) if saved.get(k) != now.get(k) and k not in RESTART_MAY_CHANGE)
+    if changed:
+        raise CheckpointError(f"resume: the configuration differs from the checkpoint's in {changed}")
+    fingerprints = code_fingerprints()
+    if header["fingerprints"] != fingerprints:
+        diff = sorted(k for k in set(header["fingerprints"]["lwi_ring"]) | set(fingerprints["lwi_ring"])
+                      if header["fingerprints"]["lwi_ring"].get(k) != fingerprints["lwi_ring"].get(k))
+        raise CheckpointError(f"resume: the code differs from the checkpoint's (lwi_ring files {diff}"
+                         f"{', core kernels' if header['fingerprints']['core'] != fingerprints['core'] else ''}): "
+                         "a restart would not reproduce the uninterrupted run")
+    return header
+
+
+def read_checkpoint_state(directory: Path, shared: dict, closures: dict) -> dict:
+    with (directory / CHECKPOINT_NAME).open("rb") as stream:
+        pickle.load(stream)
+        return _CheckpointUnpickler(stream, shared, closures).load()
+
+
+def restore_journals(directory: Path, journals: dict) -> None:
+    """Cut every NAME/*.jsonl back to its length at the checkpoint; journals started after it are removed."""
+    for path in sorted(directory.glob("*.jsonl")):
+        if path.name not in journals:
+            path.unlink()
+            continue
+        size = path.stat().st_size
+        if size < journals[path.name]:
+            raise CheckpointError(f"resume: {path.name} is shorter ({size} B) than at the checkpoint ({journals[path.name]} B)")
+        with path.open("r+b") as stream:
+            stream.truncate(journals[path.name])
+    for name, size in journals.items():
+        if not (directory / name).exists():
+            raise CheckpointError(f"resume: {name} ({size} B at the checkpoint) is missing")
+
+
 def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
-        setup_hook=None, turn_hook=None) -> dict:
+        setup_hook=None, turn_hook=None, checkpoint_every: int | None = None, resume: bool = False,
+        hook_state=None) -> dict:
+    """One ring run into `directory`.
+
+    checkpoint_every=N (default None: none): after turn 0 and every N turns, the whole state carried across turns (CHECKPOINT_KEYS,
+    see the comment there) is written atomically to directory/checkpoint.pkl (one file, replaced; directory/checkpoint.json gives
+    its turn). resume=True: continue the run in the existing `directory` from that checkpoint (same configuration up to
+    RESTART_MAY_CHANGE, same code); the restarted run reproduces the uninterrupted one bit for bit (particles, turns.json and every
+    journal), timings excepted. hook_state: an object with checkpoint_state() -> picklable and restore_checkpoint(state) whose
+    state is saved with the run's (the turn hook's accumulators); on resume setup_hook is not called."""
     cfg.validate()
-    directory.mkdir(parents=True, exist_ok=False)
+    if checkpoint_every is not None and (not isinstance(checkpoint_every, int) or checkpoint_every < 1):
+        raise CheckpointError("checkpoint_every must be a positive number of turns")
+    header = None
+    if resume:
+        header = read_checkpoint_header(directory, cfg)
+        if pilot_steps and header["step"] > pilot_steps:
+            raise CheckpointError("resume: the checkpoint lies beyond the pilot steps")
+        if (hook_state is None) != (header["hook"] is None):
+            raise CheckpointError("resume: the checkpoint was written " + ("with" if header["hook"] is not None else "without")
+                             + " runner diagnostics; restart it the same way")
+        if checkpoint_every is None:
+            checkpoint_every = header["checkpoint_every"]
+    else:
+        directory.mkdir(parents=True, exist_ok=False)
     start = time.monotonic()
     beams, meta, p = initial_beams(cfg)
-    if setup_hook:
+    if setup_hook and not resume:
         setup_hook(beams, meta, p)       # test seam: rewrite the loaded particles
     dyn = None
     if cfg.columns_enabled() and cfg.column_electrons == "dynamic":
@@ -2876,7 +3117,46 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
     initial_energy = {}
     previous_energy = {}
     boundary_log = directory/"boundary.jsonl"
-    save(directory / "provenance.json", dict(config=asdict(cfg), physics=p,
+    shared = dict(cfg=cfg, solver=solver, backend=backend)
+    start_step, elapsed_before, restarts = 0, 0.0, []
+
+    def pack() -> dict:
+        return dict(zip(CHECKPOINT_KEYS, (
+            beams, meta, p, protons, partners, landau, dyn, wfb, lens, errors, cends, track, arcs, orbit_ref, damper, coll, lon, ramp,
+            dt, initial, turn_positions, collective_impulse, tracker_indices, trace, lab_times, times, records, timings, core_samples,
+            boundary_max, initial_energy, previous_energy)))
+
+    if resume:
+        state = read_checkpoint_state(directory, shared, _closures(pack()))
+        (beams, meta, p, protons, partners, landau, dyn, wfb, lens, errors, cends, track, arcs, orbit_ref, damper, coll, lon, ramp,
+         dt, initial, turn_positions, collective_impulse, tracker_indices, trace, lab_times, times, records, timings, core_samples,
+         boundary_max, initial_energy, previous_energy) = (state["run"][k] for k in CHECKPOINT_KEYS)
+        if solver:
+            solver.restore_state(state["solver"])
+        if wfb is not None:
+            wfb.directory = directory
+        if hook_state is not None:
+            hook_state.restore_checkpoint(state["hook"])
+        restore_journals(directory, header["journals"])
+        for stale in ("abort.json", "summary.json", "final_particles.npz"):
+            (directory / stale).unlink(missing_ok=True)
+        start_step, elapsed_before, restarts = header["step"], header["elapsed_s"], header["restarts"] + [header["turn"]]
+        save(directory / "turns.json", records)
+        print(f"resumed at turn {header['turn']} (step {start_step}) from {directory / CHECKPOINT_NAME}", flush=True)
+
+    def checkpoint(step: int) -> None:
+        run_state = pack()
+        head = dict(format=CHECKPOINT_FORMAT, turn=step // cfg.steps_per_turn, step=step, config=json.loads(json.dumps(asdict(cfg))),
+                    fingerprints=code_fingerprints(), elapsed_s=elapsed_before + time.monotonic() - start,
+                    journals=_journal_sizes(directory), restarts=restarts, checkpoint_every=checkpoint_every,
+                    hook=None if hook_state is None else type(hook_state).__name__,
+                    versions=dict(python=sys.version, numpy=np.__version__, lwi_ring=_version()))
+        write_checkpoint(directory, head, dict(run=run_state, solver=solver.checkpoint_state() if solver else None,
+                                               hook=hook_state.checkpoint_state() if hook_state is not None else None),
+                         shared, _closures(run_state))
+
+    if not resume:
+        save(directory / "provenance.json", dict(config=asdict(cfg), physics=p,
         python=sys.executable, command=sys.argv, radiation_reaction="off: diagnostic control",
         **(dict(lattice_errors=errors.describe()) if errors else {}),
         **(dict(column_ends=cends.describe()) if cends else {}),
@@ -2956,13 +3236,18 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         records.append(row)
         # Small reduction rewritten atomically; particle history only in local output.
         save(directory / "turns.json", records)
-    record(0)
     cadence = cfg.steps_per_turn // cfg.tune_samples_per_turn
     target = cfg.turns * cfg.steps_per_turn
     total = min(target, pilot_steps) if pilot_steps else target
+    if not resume:
+        record(0)
+        if checkpoint_every:
+            checkpoint(0)
+    elif start_step > total:
+        raise CheckpointError(f"resume: the checkpoint (step {start_step}) lies beyond the end of the run (step {total})")
     last_progress = time.monotonic()
-    for step in range(1, total+1):
-        if cfg.wall_limit_s and time.monotonic()-start > cfg.wall_limit_s:
+    for step in range(start_step + 1, total+1):
+        if cfg.wall_limit_s and elapsed_before+time.monotonic()-start > cfg.wall_limit_s:
             raise TimeoutError(f"bounded run exceeded {cfg.wall_limit_s} s")
         if step % 64 == 1:
             wait_for_cap(cfg.wall_limit_s)
@@ -3102,7 +3387,7 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         if time.monotonic()-last_progress >= 60:
             recent = float(np.median([t["step_s"] for t in timings[-128:]]))
             progress = dict(step=step, target_steps=total, turn=step/cfg.steps_per_turn,
-                            elapsed_s=time.monotonic()-start, recent_step_s=recent,
+                            elapsed_s=elapsed_before+time.monotonic()-start, recent_step_s=recent,
                             remaining_estimate_s=(total-step)*recent)
             save(directory/"progress.json",progress)
             print(f"step {step}/{total}; {recent:.3f} s/step; remaining estimate {progress['remaining_estimate_s']/86400:.2f} days",flush=True)
@@ -3131,6 +3416,8 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
             turn_positions = [s.position_m[:,:2].copy() for s in beams]
             for impulse in collective_impulse:
                 impulse.fill(0)
+            if checkpoint_every and (step // cfg.steps_per_turn) % checkpoint_every == 0:
+                checkpoint(step)
             print(f"turn {step//cfg.steps_per_turn}/{cfg.turns}: {time.monotonic()-start:.1f} s", flush=True)
     if total % cfg.steps_per_turn:
         record(total)
@@ -3138,7 +3425,8 @@ def run(cfg: Config, directory: Path, pilot_steps: int | None = None,
         f"{s.name}_{name}": value for s in beams for name,value in (
             ("position_m",s.position_m),("momentum_mc",s.momentum_mc),("population",s.population))})
     result = dict(status="complete" if total==target else "pilot_only", executed_steps=total,
-                  target_steps=target, elapsed_s=time.monotonic()-start, initialization_s=initialization_s,
+                  target_steps=target, elapsed_s=elapsed_before+time.monotonic()-start, initialization_s=initialization_s,
+                  **(dict(resumed_at_turns=restarts) if restarts else {}),
                   target_lab_time_s=target*dt,
                   final_lab_times_s={s.name:float(t) for s,t in zip(beams,lab_times)},
                   timing_mean_s={k:float(np.mean([t.get(k,0) for t in timings])) for k in timings[0]},

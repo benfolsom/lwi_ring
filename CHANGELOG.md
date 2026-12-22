@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Checkpoint and restart of `driver.run` (`checkpoint_every=N`, `resume=True`; runner: `lwi-ring-run ... --checkpoint-every=N`,
+`--resume`), default off. The whole state carried across turns (particles, dynamic electrons and recycling, wall feedback, RF and
+ramp, collimation, lattice errors, column ends, arcs, the runner diagnostics' accumulators and every random generator) is pickled
+atomically every N turns; on resume the journals (`*.jsonl`) are cut back to the checkpoint. A restarted run reproduces the
+uninterrupted one bit for bit (tests/test_bitid.py::test_checkpoint_restart; also checked on a reduced real-arc, second-harmonic,
+ramped configuration, including a kill partway through a turn). A restart refuses a different configuration (except `turns`,
+`wall_limit_s`, `cpu_threads`) or different code.
+
 ## 0.6.0 (2026-12-18)
 
 GPU jobs on the real-arc ring (`examples/arc_*.json`, README_GPU "Real-arc ring at full intensity"): a 10-turn float32 check

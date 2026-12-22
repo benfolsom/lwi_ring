@@ -1,8 +1,15 @@
 """Runner: one driver.run case with m = 0 / m = 2 column diagnostics, optional early stop and profile-shape diagnostic.
 
 usage: lwi-ring-run CONFIG.json NAME [key=value ...] [--diag-every=N] [--stop-growth=X] [--shape] [--dump-every=N] [--no-diag]
+                    [--checkpoint-every=N] [--resume]
        -> $LWI_RING_OUT/NAME
-Takes the solver lock of the output root (BlockingIOError at once if held); an existing NAME is replaced. Diagnostics are written to
+Takes the solver lock of the output root (BlockingIOError at once if held); an existing NAME is replaced (not with --resume).
+  * --checkpoint-every=N: the whole run state (particles, every component and generator, the records and these diagnostics'
+    accumulators) is saved after turn 0 and every N turns to NAME/checkpoint.pkl (atomic replace; NAME/checkpoint.json gives its turn);
+  * --resume: continue NAME from its checkpoint, with the same CONFIG, overrides and options (turns=, wall_limit_s= and cpu_threads=
+    may change); journals are cut back to the checkpoint, and the result is that of the uninterrupted run bit for bit. The checkpoint
+    cadence is kept unless --checkpoint-every is given again. See driver.run and driver.CHECKPOINT_KEYS.
+Diagnostics are written to
 NAME/m2diag.jsonl, one row per turn (none with --no-diag):
   * every N field solves (default 4) the protons (and alive electrons) are binned by column (lattice_periods) and by position in the cell
     (8 bins of cell/8); positions are taken from the column axis (closed orbit) and the bin sums of w, w z, w z^2, w |z|^2 (z = x + i y)
@@ -212,6 +219,24 @@ class ColumnDiagnostics:
             out[role] = np.nanmean(k, axis=1).tolist()
         return out
 
+    # ---- checkpoints (driver.run hook_state) -------------------------------------------------------------------------------------
+    STATE = ("calls", "E4", "n", "V", "absQ", "noise", "cnt", "Q", "QeQp", "c", "_qp", "_okp")
+
+    def settings(self) -> dict:
+        return dict(every=self.every, shape=self.shape, stop_growth=self.stop_growth, dump_every=self.dump_every)
+
+    def checkpoint_state(self) -> dict:
+        """field-solve counter (the sampling phase), initial 4-D emittance (stop-growth), accumulators of the turn in progress and the
+        last proton bin moments; m2diag.jsonl itself is a journal of the driver's checkpoint (cut back on restart)."""
+        return dict(settings=self.settings(), **{k: getattr(self, k) for k in self.STATE if hasattr(self, k)})
+
+    def restore_checkpoint(self, state: dict) -> None:
+        if state["settings"] != self.settings():
+            raise rd.CheckpointError(f"resume: runner diagnostics {self.settings()} differ from the checkpoint's {state['settings']}")
+        for k in self.STATE:
+            if k in state:
+                setattr(self, k, state[k])
+
     # ---- driver seams ----------------------------------------------------------------------------------
     def on_fields(self, beams):
         self.calls += 1
@@ -240,12 +265,19 @@ class ColumnDiagnostics:
 
 
 def run_case(cfg: rd.Config, out: Path, diagnostics: bool = True, every: int = 4, shape: bool = False,
-             stop_growth: float | None = None, dump_every: int | None = None) -> dict:
-    """One driver.run case with the m = 0 / m = 2 column diagnostics; returns the runner's status dict (complete / stopped / aborted)."""
+             stop_growth: float | None = None, dump_every: int | None = None, checkpoint_every: int | None = None,
+             resume: bool = False) -> dict:
+    """One driver.run case with the m = 0 / m = 2 column diagnostics; returns the runner's status dict (complete / stopped / aborted).
+
+    checkpoint_every, resume: driver.run's checkpoints (the diagnostics' accumulators are saved with them); resume continues the run
+    in `out` from its checkpoint, with the same configuration and the same diagnostics options."""
     out = Path(out)
+    ckpt = dict(checkpoint_every=checkpoint_every, resume=resume)
+    if resume:
+        (out / "stop.json").unlink(missing_ok=True)
     if not diagnostics:
         try:
-            summary = rd.run(cfg, out)
+            summary = rd.run(cfg, out, **ckpt)
             return {k: summary.get(k) for k in ("status", "executed_steps", "elapsed_s")}
         except ValueError as err:          # e.g. the beam left the free-space grid: the record up to the abort is the result
             return dict(status="aborted", reason=str(err))
@@ -258,7 +290,7 @@ def run_case(cfg: rd.Config, out: Path, diagnostics: bool = True, every: int = 4
 
     rd.RingFields.fields = fields
     try:
-        summary = rd.run(cfg, out, setup_hook=diag.setup_hook, turn_hook=diag.turn_hook)
+        summary = rd.run(cfg, out, setup_hook=diag.setup_hook, turn_hook=diag.turn_hook, hook_state=diag, **ckpt)
         return {k: summary.get(k) for k in ("status", "executed_steps", "elapsed_s")}
     except ValueError as err:
         return dict(status="stopped" if isinstance(err, StopRun) else "aborted", reason=str(err))
@@ -270,7 +302,14 @@ def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     args = [a for a in argv if not a.startswith("--")]
     every, stop_growth, shape, diagnostics, dump_every = 4, None, False, True, None
+    checkpoint_every, resume = None, False
     for a in argv:
+        if a.startswith("--checkpoint-every="):
+            checkpoint_every = int(a.split("=", 1)[1])
+            continue
+        if a == "--resume":
+            resume = True
+            continue
         if a.startswith("--dump-every="):
             dump_every = int(a.split("=", 1)[1])
             continue
@@ -295,9 +334,9 @@ def main(argv: list[str] | None = None) -> None:
     cfg = rd.Config(**base)
     out = rd.OUT / name
     with rd.solver_lock(1):
-        if out.exists():
+        if out.exists() and not resume:
             shutil.rmtree(out)
-        print(json.dumps(run_case(cfg, out, diagnostics, every, shape, stop_growth, dump_every)))
+        print(json.dumps(run_case(cfg, out, diagnostics, every, shape, stop_growth, dump_every, checkpoint_every, resume)))
 
 
 if __name__ == "__main__":
